@@ -51,7 +51,8 @@ fn slide_card(link: ElementRef<'_>) -> Option<Series> {
         .or_else(|| attr(link, "title").and_then(|title| non_empty(title.trim().to_owned())))?;
     let mut series = Series::new(slug, title, MediaKind::Manga);
     series.cover = cover_of(link);
-    series.synopsis = first_text(link, "p");
+    // Only the featured synopsis is a `leading-relaxed` paragraph; title and rating rows are not.
+    series.synopsis = first_text(link, "p.leading-relaxed");
     series.genres = link
         .select(&selector("div.mt-2 span"))
         .map(text)
@@ -274,7 +275,7 @@ mod tests {
     fn slides_use_title_attribute_when_no_heading() {
         let html = r#"
             <div id="featured-slider">
-              <a href="/featured-one" data-slide-card><h3>Featured One</h3><p>Synopsis.</p>
+              <a href="/featured-one" data-slide-card><h3>Featured One</h3><p class="text-xs text-white/60 mt-1.5 leading-relaxed line-clamp-2">Synopsis.</p>
                 <div class="mt-2"><span>Action</span><span>Drama</span></div></a>
             </div>
             <a href="/trend-one" data-slide-card title=" Trend One "></a>
@@ -292,6 +293,26 @@ mod tests {
         let trending = slide_cards(html);
         let titles: Vec<&str> = trending.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, vec!["Featured One", "Trend One"]);
+    }
+
+    #[test]
+    fn trending_cards_do_not_take_their_title_as_synopsis() {
+        let cards = slide_cards(
+            r#"
+            <a href="/choking-on-love" data-slide-card title="Choking on Love"
+                class="group block shrink-0 snap-start" style="width:146px;">
+                <div class="relative rounded-xl overflow-hidden">
+                    <img alt="Choking on Love" src="https://wsrv.nl/?url=cdn.meowing.org/uploads/vuYT2wuqNOD">
+                </div>
+                <p class="mt-2 text-xs font-semibold text-white/80 leading-tight">
+                    Choking on Love
+                </p>
+            </a>
+        "#,
+        );
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].title, "Choking on Love");
+        assert_eq!(cards[0].synopsis, None);
     }
 
     #[test]

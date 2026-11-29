@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use ito_rs::Result;
+use ito_rs::catalog::MAX_SHELF_ITEMS;
 use ito_rs::models::{
     HomeComponent, HomeComponentValue, HomeLayout, LinkValue, Listing,
     featured::{Featured, FeaturedChip, FeaturedItem},
@@ -79,6 +80,7 @@ fn shelf_component(
 ) -> Option<HomeComponent> {
     let items: Vec<ShelfItem> = series
         .into_iter()
+        .take(MAX_SHELF_ITEMS)
         .enumerate()
         .map(|(index, series)| {
             let rank = i32::try_from(index + 1).ok();
@@ -214,4 +216,88 @@ fn featured_item(series: Series) -> FeaturedItem {
         item = item.chip(FeaturedChip::genre(genre));
     }
     item
+}
+
+#[cfg(test)]
+mod tests {
+    use ito_rs::catalog::{MAX_SHELF_ITEMS, validate_home};
+    use ito_rs::models::{
+        HomeComponentValue, HomeLayout, LinkValue, MediaKind, featured::HomeFeatures,
+    };
+
+    use super::*;
+    use crate::tags::TAGS;
+
+    fn series(count: usize) -> Vec<Series> {
+        (0..count)
+            .map(|index| {
+                Series::new(
+                    format!("series-{index}"),
+                    format!("Series {index}"),
+                    MediaKind::Manga,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shelves_cap_items_and_rank_within_the_catalog_limit() {
+        let component = shelf_component(
+            TRENDING_TITLE,
+            series(MAX_SHELF_ITEMS + 10),
+            ShelfStyle::Ranked,
+            None,
+            true,
+        )
+        .expect("a non-empty shelf");
+        let HomeComponentValue::Shelf(shelf) = component.value else {
+            panic!("expected a shelf");
+        };
+        assert_eq!(shelf.items.len(), MAX_SHELF_ITEMS);
+        let ranks: Vec<i32> = shelf.items.iter().filter_map(|item| item.rank).collect();
+        let expected: Vec<i32> =
+            (1..=i32::try_from(MAX_SHELF_ITEMS).expect("the cap fits in i32")).collect();
+        assert_eq!(ranks, expected);
+    }
+
+    #[test]
+    fn home_layout_validates_for_hosts_with_and_without_shelves() {
+        let home = HomeLayout {
+            components: [
+                shelf_component(TRENDING_TITLE, series(3), ShelfStyle::Ranked, None, true),
+                genre_tiles(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        };
+        validate_home(&home).expect("the home layout validates");
+
+        let lowered = home.downgraded(HomeFeatures::NONE);
+        validate_home(&lowered).expect("the layout lowered for a host without shelves validates");
+        assert!(lowered.components.iter().all(|component| !matches!(
+            component.value,
+            HomeComponentValue::Shelf(_) | HomeComponentValue::Tiles(_)
+        )));
+    }
+
+    #[test]
+    fn genre_tiles_link_only_to_known_site_tags() {
+        let component = genre_tiles().expect("genre tiles");
+        let HomeComponentValue::Tiles(tiles) = component.value else {
+            panic!("expected tiles");
+        };
+        assert!(!tiles.is_empty());
+        for tile in tiles {
+            let LinkValue::Listing(listing) = tile.value else {
+                panic!("expected a listing link");
+            };
+            assert!(
+                TAGS.iter()
+                    .any(|tag| search::genre_listing_id(tag) == listing.id),
+                "{} links to an unknown site tag",
+                tile.title
+            );
+        }
+    }
 }
