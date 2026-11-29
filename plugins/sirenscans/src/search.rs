@@ -18,6 +18,11 @@ use crate::util::malformed;
 
 /// Listing id for the weekly trending section on the home page.
 pub const TRENDING_ID: &str = "trending";
+/// Prefix for a home genre tile listing.
+pub fn genre_listing_id(tag: &str) -> String {
+    format!("genre:{}", http::encode(tag))
+}
+
 /// Page of the weekly trending slide cards.
 const TRENDING_PATH: &str = "/?_trending=1&range=weekly";
 /// Results per search page, as the site returns them.
@@ -151,17 +156,29 @@ pub fn search(
     Ok(into_page(fetched.series, fetched.has_more, kind))
 }
 
-/// Series for a home or browse listing. Only `trending` is served by a dedicated section.
+/// Series for a home or browse listing, preserving catalog pagination.
 pub fn listing(id: &str, page: i32) -> Result<MediaPageResult> {
     if id == TRENDING_ID {
         if page > 1 {
             return Ok(empty_page());
         }
-        let entries = trending(&novel_slugs()?)?;
         return Ok(MediaPageResult {
-            entries,
+            entries: trending(&novel_slugs()?)?,
             has_next_page: false,
         });
+    }
+    if let Some(tag) = id.strip_prefix("genre:") {
+        let tag = decode_tag(tag)
+            .ok_or_else(|| Error::NotFound(format!("unknown Siren Scans listing {id}")))?;
+        if !TAGS.contains(&tag.as_str()) {
+            return Err(Error::NotFound(format!("unknown Siren Scans listing {id}")));
+        }
+        let options = Options {
+            tags: vec![tag],
+            ..Options::default()
+        };
+        let fetched = fetch(&search_path("", page, &options))?;
+        return Ok(into_page(fetched.series, fetched.has_more, None));
     }
     if !SORTS.iter().any(|(value, _)| *value == id) {
         return Err(Error::NotFound(format!("unknown Siren Scans listing {id}")));
@@ -172,6 +189,26 @@ pub fn listing(id: &str, page: i32) -> Result<MediaPageResult> {
     };
     let fetched = fetch(&search_path("", page, &options))?;
     Ok(into_page(fetched.series, fetched.has_more, None))
+}
+
+fn decode_tag(value: &str) -> Option<String> {
+    let mut decoded = Vec::with_capacity(value.len());
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(index + 1..index + 3)?).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else if bytes[index] == b'+' {
+            decoded.push(b' ');
+            index += 1;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
 }
 
 /// Trending series from the weekly slide cards, typed against `novels`.
@@ -388,6 +425,27 @@ mod tests {
         assert_eq!(
             search_path("", 1, &options),
             "/?_ajax=search&offset=0&tag[]=slice%20of%20life"
+        );
+    }
+    #[test]
+
+    fn genre_tile_listing_ids_round_trip_to_exact_paged_tag_queries() {
+        let id = genre_listing_id("slice of life");
+        assert_eq!(id, "genre:slice%20of%20life");
+        let tag = decode_tag(id.strip_prefix("genre:").expect("namespaced genre id"))
+            .expect("encoded genre label");
+        assert_eq!(tag, "slice of life");
+        assert!(TAGS.contains(&tag.as_str()));
+        assert_eq!(
+            search_path(
+                "",
+                3,
+                &Options {
+                    tags: vec![tag],
+                    ..Options::default()
+                }
+            ),
+            "/?_ajax=search&offset=40&tag[]=slice%20of%20life"
         );
     }
 

@@ -176,8 +176,8 @@ dependencies = [
 
 [[package]]
 name = "ito-rs"
-version = "0.10.0"
-source = "git+https://github.com/AtiinLabs/ito-rs?rev=b09adf9538e2e548f6fa917d1d962d26e0b17e82#b09adf9538e2e548f6fa917d1d962d26e0b17e82"
+version = "0.11.0"
+source = "git+https://github.com/AtiinLabs/ito-rs?rev=4acf74eafd15a98fce51bc10753023b766e25ab8#4acf74eafd15a98fce51bc10753023b766e25ab8"
 dependencies = [
  "postcard",
  "serde",
@@ -523,7 +523,7 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "sirenscans"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "ito-rs",
  "scraper",
