@@ -62,17 +62,24 @@ fn slide_card(link: ElementRef<'_>) -> Option<Series> {
         .next()
         .map(text)
         .and_then(|value| value.parse::<f64>().ok())
-        .filter(|rating| rating.is_finite() && (0.0..=10.0).contains(rating));
+        .filter(|rating| rating.is_finite() && (0.0..=5.0).contains(rating))
+        .map(|rating| rating * 2.0);
     Some(series)
 }
 
 /// Series in the recently updated list, one per series. Kinds are assigned later by the caller.
 pub fn recent_series(fragment: &str) -> Vec<Series> {
     let root = Html::parse_fragment(fragment);
-    let series = root
-        .select(&selector(".ru-card, a[data-series-slug]"))
+    let mut series: Vec<_> = root
+        .select(&selector(".ru-card"))
         .filter_map(recent_row)
         .collect();
+    if series.is_empty() {
+        series = root
+            .select(&selector("a[data-series-slug]"))
+            .filter_map(recent_row)
+            .collect();
+    }
     entry::dedupe_by_slug(series)
 }
 
@@ -292,13 +299,21 @@ mod tests {
         let cards = slide_cards(
             r#"
             <a href="/rated" data-slide-card title="Rated">
-              <p class="mt-1"><span><span class="font-semibold">8.75</span><span>(4)</span></span></p>
+              <p class="mt-1"><span><span class="font-semibold">4.375</span><span>(4)</span></span></p>
             </a>
             <a href="/unrated" data-slide-card title="Unrated"></a>
+            <a href="/maximum" data-slide-card title="Maximum">
+              <p class="mt-1"><span class="font-semibold">5.0</span></p>
+            </a>
+            <a href="/invalid" data-slide-card title="Invalid">
+              <p class="mt-1"><span class="font-semibold">5.5</span></p>
+            </a>
         "#,
         );
         assert_eq!(cards[0].rating, Some(8.75));
         assert_eq!(cards[1].rating, None);
+        assert_eq!(cards[2].rating, Some(10.0));
+        assert_eq!(cards[3].rating, None);
     }
 
     #[test]
@@ -321,19 +336,22 @@ mod tests {
     fn recent_rows_keep_real_update_metadata_and_leave_missing_values_empty() {
         let series = recent_series(
             r#"
+            <a data-series-slug="one" data-series-title="Older chapter link" data-ch-label="Chapter 999"></a>
+            <a data-series-slug="unrelated" data-series-title="Not a recent card"></a>
             <article class="ru-card">
               <h2 class="ru-title"><a href="/one">Café Étoile</a></h2>
               <div class="ru-list">
                 <a class="ru-row" href="/one-chapter-12-5"><span class="ru-ch">Chapter 12.5</span><time datetime="2026-11-29T16:54:51+00:00"></time></a>
               </div>
             </article>
-            <a data-series-slug="bare" data-series-title="Bare"></a>
+            <article class="ru-card"><h2 class="ru-title"><a href="/bare">Bare</a></h2></article>
         "#,
         );
+        assert_eq!(series.len(), 2);
         assert_eq!(series[0].title, "Café Étoile");
         assert_eq!(series[0].latest_chapter.as_deref(), Some("Chapter 12.5"));
         assert_eq!(series[0].latest_number, Some(12.5));
-        assert!(series[0].latest_update.is_some());
+        assert_eq!(series[0].latest_update, Some(1_795_971_291.0));
         assert_eq!(series[1].latest_chapter, None);
         assert_eq!(series[1].latest_update, None);
     }
