@@ -1,0 +1,15 @@
+{
+  "id": "com.kunihir0.sirenscans",
+  "name": "Siren Scans",
+  "version": "1.0.0",
+  "min_app_version": "1.5.0",
+  "url": "https://sirenscans.net",
+  "sourceUrl": "https://github.com/ito-community/sources",
+  "contentRating": 1,
+  "nsfw": 0,
+  "language": "en",
+  "languages": ["en"],
+  "type": "manga",
+  "author": "kunihir0",
+  "description": "Browse and read comics and novels from Siren Scans, with catalog filters, a featured home, and public image and text chapters."
+}

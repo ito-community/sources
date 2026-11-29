@@ -1,0 +1,13 @@
+[package]
+name = "sirenscans"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The ABI 3 SDK, pinned to a commit so builds are reproducible. Commit Cargo.lock as well.
+ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "b09adf9538e2e548f6fa917d1d962d26e0b17e82" }
+scraper = { version = "0.24", default-features = false }
+serde_json = "1"
