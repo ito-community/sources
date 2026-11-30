@@ -1,6 +1,8 @@
 //! Parsers for the HTML cards used by search, browse, and home sections.
 
+use ito_rs::catalog::MAX_SHELF_UPDATES;
 use ito_rs::models::MediaKind;
+use ito_rs::models::shelf::ShelfUpdate;
 use scraper::{ElementRef, Html};
 
 use crate::entry::{self, Publication, Series};
@@ -68,23 +70,24 @@ fn slide_card(link: ElementRef<'_>) -> Option<Series> {
     Some(series)
 }
 
-/// Series in the recently updated list, one per series. Kinds are assigned later by the caller.
-pub fn recent_series(fragment: &str) -> Vec<Series> {
+/// Series in the recently updated list, one per series, each with its newest updates. Kinds are
+/// assigned later by the caller. Locked updates are left out unless `show_locked` is set.
+pub fn recent_series(fragment: &str, show_locked: bool) -> Vec<Series> {
     let root = Html::parse_fragment(fragment);
     let mut series: Vec<_> = root
         .select(&selector(".ru-card"))
-        .filter_map(recent_row)
+        .filter_map(|row| recent_row(row, show_locked))
         .collect();
     if series.is_empty() {
         series = root
             .select(&selector("a[data-series-slug]"))
-            .filter_map(recent_row)
+            .filter_map(|row| recent_row(row, show_locked))
             .collect();
     }
     entry::dedupe_by_slug(series)
 }
 
-fn recent_row(row: ElementRef<'_>) -> Option<Series> {
+fn recent_row(row: ElementRef<'_>, show_locked: bool) -> Option<Series> {
     let slug = attr(row, "data-series-slug")
         .and_then(|slug| entry::is_valid_slug(slug.trim()).then(|| slug.trim().to_owned()))
         .or_else(|| {
@@ -100,21 +103,58 @@ fn recent_row(row: ElementRef<'_>) -> Option<Series> {
     series.cover = attr(row, "data-ch-cover")
         .and_then(http::unwrap_cover)
         .or_else(|| cover_of(row));
-    series.latest_chapter = attr(row, "data-ch-label")
-        .and_then(|chapter| non_empty(chapter.trim().to_owned()))
+    series.updates = recent_updates(row, show_locked);
+    Some(series)
+}
+
+/// Update rows of one series card, newest first, capped at the shelf's limit. With `show_locked` off,
+/// locked rows are dropped before the cap, so they never take a slot. A card with no update rows of its
+/// own is read as a single row, so an element that carries its chapter label directly still yields it.
+fn recent_updates(row: ElementRef<'_>, show_locked: bool) -> Vec<ShelfUpdate> {
+    let rows: Vec<_> = row.select(&selector(".ru-row")).collect();
+    let rows = if rows.is_empty() { vec![row] } else { rows };
+    rows.into_iter()
+        .filter(|update_row| show_locked || !is_locked(*update_row))
+        .filter_map(recent_update)
+        .take(MAX_SHELF_UPDATES)
+        .collect()
+}
+
+fn recent_update(row: ElementRef<'_>) -> Option<ShelfUpdate> {
+    let label = attr(row, "data-ch-label")
+        .and_then(|label| non_empty(label.trim().to_owned()))
         .or_else(|| {
-            row.select(&selector(".ru-row .ru-ch, .ru-list .ru-ch"))
+            row.select(&selector(".ru-ch"))
                 .next()
                 .map(text)
                 .and_then(non_empty)
         });
-    series.latest_number = series.latest_chapter.as_deref().and_then(chapter_number);
-    series.latest_update = row
-        .select(&selector(".ru-row time[datetime], .ru-list time[datetime]"))
+    let number = label.as_deref().and_then(chapter_number);
+    let date = row
+        .select(&selector("time[datetime]"))
         .next()
         .and_then(|time| attr(time, "datetime"))
         .and_then(parse_datetime);
-    Some(series)
+    if label.is_none() && number.is_none() && date.is_none() {
+        return None;
+    }
+    let mut update = ShelfUpdate::new().locked(is_locked(row));
+    if let Some(label) = label {
+        update = update.title(label);
+    }
+    if let Some(number) = number {
+        update = update.number(number);
+    }
+    if let Some(date) = date {
+        update = update.date(date);
+    }
+    Some(update)
+}
+
+/// Locked rows carry `data-ch-locked="1"` and the `ru-row--paid` class.
+fn is_locked(row: ElementRef<'_>) -> bool {
+    attr(row, "data-ch-locked") == Some("1")
+        || row.value().classes().any(|class| class == "ru-row--paid")
 }
 
 fn chapter_number(label: &str) -> Option<f64> {
@@ -344,7 +384,7 @@ mod tests {
             <a href="/chapter-2" data-series-slug="one" data-series-title="One"></a>
             <a href="/chapter-3" data-series-slug="bad/slug" data-series-title="Bad"></a>
         "#;
-        let series = recent_series(html);
+        let series = recent_series(html, false);
         assert_eq!(series.len(), 1);
         assert_eq!(series[0].slug, "one");
         assert_eq!(
@@ -353,28 +393,114 @@ mod tests {
         );
     }
 
+    /// Recent card with five free rows, newest first, as the site lists them.
+    const FIVE_FREE_ROWS: &str = r#"
+        <article class="ru-card">
+          <h2 class="ru-title"><a href="/one">Café Étoile</a></h2>
+          <div class="ru-list">
+            <a class="ru-row" href="/one-chapter-18"><span class="ru-ch">Chapter 18</span><time class="ru-time" datetime="2026-11-29T16:54:51+00:00">52s ago</time></a>
+            <a class="ru-row" href="/one-chapter-17"><span class="ru-ch">Chapter 17</span><time class="ru-time" datetime="2026-11-28T13:06:11+00:00">1d ago</time></a>
+            <a class="ru-row" href="/one-chapter-16"><span class="ru-ch">Chapter 16</span><time class="ru-time" datetime="2026-11-28T13:05:41+00:00">1d ago</time></a>
+            <a class="ru-row" href="/one-chapter-15"><span class="ru-ch">Chapter 15</span><time class="ru-time" datetime="2026-11-28T13:13:15+00:00">1d ago</time></a>
+            <a class="ru-row" href="/one-chapter-14"><span class="ru-ch">Chapter 14</span><time class="ru-time" datetime="2026-11-28T20:18:57+00:00">20h ago</time></a>
+          </div>
+        </article>
+    "#;
+
     #[test]
-    fn recent_rows_keep_real_update_metadata_and_leave_missing_values_empty() {
+    fn recent_cards_keep_the_newest_four_updates_in_order() {
+        let series = recent_series(FIVE_FREE_ROWS, false);
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0].title, "Café Étoile");
+        let updates = &series[0].updates;
+        let titles: Vec<_> = updates
+            .iter()
+            .map(|update| update.title.as_deref())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                Some("Chapter 18"),
+                Some("Chapter 17"),
+                Some("Chapter 16"),
+                Some("Chapter 15"),
+            ]
+        );
+        assert_eq!(updates[0].number, Some(18.0));
+        assert_eq!(updates[0].date, Some(1_795_971_291.0));
+        assert_eq!(updates[3].number, Some(15.0));
+        assert_eq!(updates[3].date, Some(1_795_871_595.0));
+        assert!(updates.iter().all(|update| !update.locked));
+    }
+
+    #[test]
+    fn recent_rows_keep_fractional_numbers_and_leave_missing_values_empty() {
         let series = recent_series(
             r#"
-            <a data-series-slug="one" data-series-title="Older chapter link" data-ch-label="Chapter 999"></a>
-            <a data-series-slug="unrelated" data-series-title="Not a recent card"></a>
+            <a data-series-slug="unrelated" data-series-title="Not a recent card" data-ch-label="Chapter 999"></a>
             <article class="ru-card">
               <h2 class="ru-title"><a href="/one">Café Étoile</a></h2>
               <div class="ru-list">
-                <a class="ru-row" href="/one-chapter-12-5"><span class="ru-ch">Chapter 12.5</span><time datetime="2026-11-29T16:54:51+00:00"></time></a>
+                <a class="ru-row" href="/one-chapter-12-5"><span class="ru-ch">Chapter 12.5</span></a>
               </div>
             </article>
             <article class="ru-card"><h2 class="ru-title"><a href="/bare">Bare</a></h2></article>
         "#,
+            false,
         );
         assert_eq!(series.len(), 2);
-        assert_eq!(series[0].title, "Café Étoile");
-        assert_eq!(series[0].latest_chapter.as_deref(), Some("Chapter 12.5"));
-        assert_eq!(series[0].latest_number, Some(12.5));
-        assert_eq!(series[0].latest_update, Some(1_795_971_291.0));
-        assert_eq!(series[1].latest_chapter, None);
-        assert_eq!(series[1].latest_update, None);
+        assert_eq!(series[0].updates.len(), 1);
+        assert_eq!(series[0].updates[0].title.as_deref(), Some("Chapter 12.5"));
+        assert_eq!(series[0].updates[0].number, Some(12.5));
+        assert_eq!(series[0].updates[0].date, None);
+        assert!(series[1].updates.is_empty());
+    }
+
+    #[test]
+    fn locked_updates_are_hidden_unless_shown_and_marked_when_shown() {
+        let html = r#"
+            <article class="ru-card">
+              <h2 class="ru-title"><a href="/exhausted">The Exhausted Saint</a></h2>
+              <div class="ru-list">
+                <a class="ru-row ru-row--paid" href="/exhausted-chapter-8" data-ch-locked="1" data-ch-label="chapter 8"><span class="ru-ch">chapter 8</span></a>
+                <a class="ru-row ru-row--paid" href="/exhausted-chapter-7" data-ch-locked="1" data-ch-label="chapter 7"><span class="ru-ch">chapter 7</span></a>
+                <div class="ru-sep" role="separator"><span>Free</span></div>
+                <a class="ru-row" href="/exhausted-chapter-6"><span class="ru-ch">Chapter 6</span><time class="ru-time" datetime="2026-11-29T16:23:37+00:00">32m ago</time></a>
+                <a class="ru-row" href="/exhausted-chapter-5"><span class="ru-ch">Chapter 5</span><time class="ru-time" datetime="2026-11-29T16:23:35+00:00">32m ago</time></a>
+                <a class="ru-row" href="/exhausted-chapter-4"><span class="ru-ch">Chapter 4</span><time class="ru-time" datetime="2026-11-29T16:33:07+00:00">22m ago</time></a>
+                <a class="ru-row" href="/exhausted-chapter-3"><span class="ru-ch">Chapter 3</span><time class="ru-time" datetime="2025-08-09T14:04:21+00:00">Aug 9, 2025</time></a>
+              </div>
+            </article>
+        "#;
+
+        // Hidden by default: the two locked rows are skipped and four free rows still fill the shelf.
+        let hidden = recent_series(html, false);
+        let titles: Vec<_> = hidden[0]
+            .updates
+            .iter()
+            .map(|update| update.title.as_deref())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                Some("Chapter 6"),
+                Some("Chapter 5"),
+                Some("Chapter 4"),
+                Some("Chapter 3"),
+            ]
+        );
+        assert!(hidden[0].updates.iter().all(|update| !update.locked));
+
+        // Shown: locked rows keep their place, are flagged, and carry no date since the site omits it.
+        let shown = recent_series(html, true);
+        let updates = &shown[0].updates;
+        let numbers: Vec<_> = updates.iter().map(|update| update.number).collect();
+        assert_eq!(numbers, [Some(8.0), Some(7.0), Some(6.0), Some(5.0)]);
+        let locked: Vec<_> = updates.iter().map(|update| update.locked).collect();
+        assert_eq!(locked, [true, true, false, false]);
+        assert_eq!(updates[0].title.as_deref(), Some("chapter 8"));
+        assert_eq!(updates[0].date, None);
+        assert_eq!(updates[2].date, Some(1_795_969_417.0));
     }
 
     #[test]

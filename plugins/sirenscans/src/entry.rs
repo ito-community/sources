@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use ito_rs::models::shelf::ShelfUpdate;
 use ito_rs::models::{Chapter, ChapterCatalog, ContentKind, MediaEntry, MediaKind, manga, novel};
 use ito_rs::{Error, Result};
 
@@ -69,11 +70,8 @@ pub struct Series {
     pub authors: Vec<String>,
     pub status: Publication,
     pub genres: Vec<String>,
-    /// Latest chapter label and timestamp, when the site supplies them.
-    pub latest_chapter: Option<String>,
-    pub latest_update: Option<f64>,
-    /// Numeric chapter number when the site exposes one.
-    pub latest_number: Option<f64>,
+    /// Recent chapter updates, newest first, as the home page's update cards show them.
+    pub updates: Vec<ShelfUpdate>,
     /// Explicit rating printed on the site, when available.
     pub rating: Option<f64>,
 }
@@ -90,9 +88,7 @@ impl Series {
             authors: Vec::new(),
             status: Publication::Unknown,
             genres: Vec::new(),
-            latest_chapter: None,
-            latest_update: None,
-            latest_number: None,
+            updates: Vec::new(),
             rating: None,
         }
     }

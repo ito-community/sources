@@ -15,7 +15,7 @@ pub fn form() -> SettingsForm {
             false,
         )
         .summary(
-            "Lists locked chapters too. Reading them needs an account that has unlocked them on the site.",
+            "Lists locked chapters too, in chapter lists and in Recently Updated on the home page. Reading them needs an account that has unlocked them on the site.",
         ),
     )])
 }

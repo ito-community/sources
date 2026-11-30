@@ -7,13 +7,14 @@ use ito_rs::catalog::MAX_SHELF_ITEMS;
 use ito_rs::models::{
     HomeComponent, HomeComponentValue, HomeLayout, LinkValue, Listing,
     featured::{Featured, FeaturedChip, FeaturedItem},
-    shelf::{Shelf, ShelfItem, ShelfStyle, ShelfUpdate, Tile},
+    shelf::{Shelf, ShelfItem, ShelfStyle, Tile},
 };
 
 use crate::cards;
 use crate::entry::{self, Series};
 use crate::http;
 use crate::search;
+use crate::settings;
 
 const FEATURED_TITLE: &str = "Featured";
 const FEATURED_LIMIT: usize = 20;
@@ -56,8 +57,9 @@ pub fn home() -> Result<HomeLayout> {
         None,
         false,
     ));
+    let show_locked = settings::show_locked()?;
     let recent = entry::with_kinds(
-        cards::recent_series(&http::get(RECENTLY_UPDATED_PATH)?),
+        cards::recent_series(&http::get(RECENTLY_UPDATED_PATH)?, show_locked),
         &novels,
     );
     components.extend(shelf_component(
@@ -82,19 +84,10 @@ fn shelf_component(
         .into_iter()
         .take(MAX_SHELF_ITEMS)
         .enumerate()
-        .map(|(index, series)| {
+        .map(|(index, mut series)| {
             let rank = i32::try_from(index + 1).ok();
             let rating = series.rating;
-            let update = series.latest_chapter.clone().map(|chapter| {
-                let mut update = ShelfUpdate::new().title(chapter);
-                if let Some(number) = series.latest_number {
-                    update = update.number(number);
-                }
-                if let Some(date) = series.latest_update {
-                    update = update.date(date);
-                }
-                update
-            });
+            let updates = std::mem::take(&mut series.updates);
             let mut item = ShelfItem::new(entry::to_media_entry(series, None));
             if ranked && let Some(rank) = rank {
                 item = item.rank(rank);
@@ -102,7 +95,7 @@ fn shelf_component(
             if let Some(rating) = rating {
                 item = item.rating(rating);
             }
-            if let Some(update) = update {
+            for update in updates {
                 item = item.update(update);
             }
             item
@@ -223,6 +216,7 @@ mod tests {
     use ito_rs::catalog::{MAX_SHELF_ITEMS, validate_home};
     use ito_rs::models::{
         HomeComponentValue, HomeLayout, LinkValue, MediaKind, featured::HomeFeatures,
+        shelf::ShelfUpdate,
     };
 
     use super::*;
@@ -279,6 +273,45 @@ mod tests {
             component.value,
             HomeComponentValue::Shelf(_) | HomeComponentValue::Tiles(_)
         )));
+    }
+
+    #[test]
+    fn shelf_items_carry_recent_updates_newest_first_with_locks() {
+        let mut recent = Series::new("one".to_owned(), "One".to_owned(), MediaKind::Manga);
+        recent.updates = vec![
+            ShelfUpdate::new()
+                .number(18.0)
+                .title("Chapter 18")
+                .date(1_795_971_291.0)
+                .locked(true),
+            ShelfUpdate::new()
+                .number(17.0)
+                .title("Chapter 17")
+                .locked(false),
+        ];
+        let component = shelf_component(
+            RECENTLY_UPDATED_TITLE,
+            vec![recent],
+            ShelfStyle::Updates,
+            None,
+            false,
+        )
+        .expect("a non-empty shelf");
+        let home = HomeLayout {
+            components: vec![component],
+        };
+        validate_home(&home).expect("the shelf with updates validates");
+        let HomeComponentValue::Shelf(shelf) = &home.components[0].value else {
+            panic!("expected a shelf");
+        };
+        let updates = &shelf.items[0].updates;
+        let numbers: Vec<_> = updates.iter().map(|update| update.number).collect();
+        assert_eq!(numbers, [Some(18.0), Some(17.0)]);
+        let locked: Vec<_> = updates.iter().map(|update| update.locked).collect();
+        assert_eq!(locked, [true, false]);
+        assert_eq!(updates[0].date, Some(1_795_971_291.0));
+        validate_home(&home.downgraded(HomeFeatures::NONE))
+            .expect("the layout lowered for a host without shelves validates");
     }
 
     #[test]
