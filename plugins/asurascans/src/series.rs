@@ -1,0 +1,212 @@
+//! Series data shared by the site's API and the home page islands.
+
+use ito_rs::models::manga::{ContentRating, Manga, Status, Viewer};
+use ito_rs::{Error, Result};
+use serde::Deserialize;
+use std::collections::HashSet;
+
+use crate::{helpers, text};
+
+#[derive(Debug, Deserialize)]
+pub struct Genre {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Series {
+    pub slug: String,
+    pub title: String,
+    #[serde(default, alias = "cover_url")]
+    pub cover: Option<String>,
+    #[serde(default, alias = "banner_url")]
+    pub banner: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    #[serde(rename = "type")]
+    pub format: Option<String>,
+    pub author: Option<String>,
+    pub artist: Option<String>,
+    pub rating: Option<f64>,
+    pub release_year: Option<i32>,
+    pub chapter_count: Option<u32>,
+    pub public_url: Option<String>,
+    #[serde(default, deserialize_with = "nullable_genres")]
+    pub genres: Vec<Genre>,
+}
+
+fn nullable_genres<'de, D>(deserializer: D) -> std::result::Result<Vec<Genre>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Vec<Genre>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+impl Series {
+    pub fn into_manga(self) -> Manga {
+        let authors = self.author.and_then(|author| {
+            let names: Vec<String> = author
+                .split('/')
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && *name != "_")
+                .map(str::to_owned)
+                .collect();
+            (!names.is_empty()).then_some(names)
+        });
+        let tags: Vec<String> = self.genres.into_iter().map(|genre| genre.name).collect();
+        Manga {
+            url: Some(
+                self.public_url
+                    .filter(|url| url.starts_with("/comics/"))
+                    .map(|url| format!("{}{url}", helpers::BASE_URL))
+                    .unwrap_or_else(|| helpers::get_manga_url(&self.slug)),
+            ),
+            key: self.slug,
+            title: self.title,
+            cover: self.cover.filter(|cover| !cover.is_empty()),
+            authors,
+            artist: self
+                .artist
+                .filter(|name| !name.trim().is_empty() && name != "_"),
+            description: self
+                .description
+                .map(|html| text::html_to_text(&html))
+                .filter(|text| !text.is_empty()),
+            tags: (!tags.is_empty()).then_some(tags),
+            status: match self.status.as_deref() {
+                Some("ongoing") => Status::Ongoing,
+                Some("completed") => Status::Completed,
+                Some("hiatus") => Status::Hiatus,
+                Some("dropped" | "axed") => Status::Cancelled,
+                _ => Status::Unknown,
+            },
+            content_rating: ContentRating::Safe,
+            nsfw: 0,
+            // The site's "Mangatoon" type uses the same vertical-strip reader as manhwa/manhua.
+            viewer: Viewer::Webtoon,
+            chapters: None,
+            catalog: None,
+        }
+    }
+}
+
+pub fn malformed() -> Error {
+    Error::Host("Asura Scans returned invalid series data".into())
+}
+
+pub fn detail(body: &[u8]) -> Result<Series> {
+    #[derive(Deserialize)]
+    struct Detail {
+        series: Series,
+    }
+    serde_json::from_slice::<Detail>(body)
+        .map(|detail| detail.series)
+        .map_err(|_| malformed())
+}
+
+/// The API omits `has_more` when it is false and sends `data: null` for an empty result.
+pub fn page(body: &[u8]) -> Result<ito_rs::models::manga::PageResult> {
+    #[derive(Deserialize)]
+    struct Meta {
+        #[serde(default)]
+        has_more: bool,
+    }
+    #[derive(Deserialize)]
+    struct Response {
+        data: Option<Vec<serde_json::Value>>,
+        meta: Meta,
+    }
+    let response: Response = serde_json::from_slice(body).map_err(|_| malformed())?;
+    let mut seen = HashSet::new();
+    let entries = response
+        .data
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|row| serde_json::from_value::<Series>(row).ok())
+        .filter(|series| !series.slug.is_empty() && seen.insert(series.slug.clone()))
+        .map(Series::into_manga)
+        .collect();
+    Ok(ito_rs::models::manga::PageResult {
+        entries,
+        has_next_page: response.meta.has_more,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ito_rs::catalog::validate_manga;
+
+    #[test]
+    fn real_details_separate_authors_and_artist_and_clean_the_synopsis() {
+        let series = detail(include_bytes!("fixtures/series_detail.json")).expect("series detail");
+        assert_eq!(
+            series.banner.as_deref(),
+            Some("https://cdn.asurascans.com/asura-images/banners/damn-reincarnation.251aad.webp")
+        );
+        let manga = series.into_manga();
+        assert_eq!(manga.key, "damn-reincarnation");
+        assert_eq!(
+            manga.authors,
+            Some(vec!["Park Jungyeol".into(), "wooden horse".into()])
+        );
+        assert_eq!(manga.artist.as_deref(), Some("Terapin Studio"));
+        assert!(
+            manga
+                .description
+                .as_ref()
+                .is_some_and(|s| s.starts_with("Hamel, a warrior") && !s.contains("<p>"))
+        );
+        assert!(matches!(manga.status, Status::Ongoing));
+        assert!(
+            manga
+                .tags
+                .as_ref()
+                .expect("genres")
+                .contains(&"Reincarnation".into())
+        );
+        validate_manga(&manga).expect("valid detail");
+    }
+
+    #[test]
+    fn malformed_page_rows_do_not_discard_valid_series_or_pagination() {
+        let result = page(br#"{
+            "data": [
+                {"slug": "first", "title": "First", "genres": [{"name": "Action"}]},
+                {"slug": "bad", "title": 42, "genres": []},
+                {"slug": "nullable", "title": "Nullable", "genres": null},
+                {"slug": "bad-genres", "title": "Bad genres", "genres": [{"name": null}]},
+                {"slug": "last", "title": "Last"}
+            ],
+            "meta": {"has_more": true}
+        }"#).expect("page with malformed rows");
+        assert_eq!(
+            result.entries.iter().map(|entry| entry.key.as_str()).collect::<Vec<_>>(),
+            ["first", "nullable", "last"]
+        );
+        assert!(result.has_next_page);
+        assert_eq!(result.entries[0].tags, Some(vec!["Action".into()]));
+        assert_eq!(result.entries[1].tags, None);
+        for entry in &result.entries {
+            validate_manga(entry).expect("valid surviving row");
+        }
+    }
+
+    #[test]
+    fn pagination_handles_the_omitted_false_flag_and_null_results() {
+        let first = page(include_bytes!("fixtures/series_list.json")).expect("first page");
+        assert_eq!(first.entries.len(), 3);
+        assert!(first.has_next_page);
+        assert_eq!(first.entries[0].key, "overgeared");
+        let last = page(include_bytes!("fixtures/series_list_last_page.json")).expect("last page");
+        assert!(!last.has_next_page);
+        assert_eq!(last.entries.len(), 2);
+        assert_eq!(last.entries[0].authors, None);
+        let empty = page(br#"{"data":null,"meta":{"per_page":20}}"#).expect("empty results");
+        assert!(empty.entries.is_empty());
+        assert!(!empty.has_next_page);
+        for manga in first.entries.iter().chain(&last.entries) {
+            validate_manga(manga).expect("valid result");
+        }
+        assert!(page(b"{}").is_err());
+    }
+}
