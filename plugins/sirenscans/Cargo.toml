@@ -8,6 +8,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 # The ABI 3 SDK, pinned to a commit so builds are reproducible. Commit Cargo.lock as well.
-ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "e05a0411f8978fb6ffb5eefec92da0d01f1c8a51" }
+ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "1099ef6f47ee9d1b9eddd73ff3ae408747348e9f" }
 scraper = { version = "0.24", default-features = false }
 serde_json = "1"
