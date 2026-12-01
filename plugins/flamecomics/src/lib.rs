@@ -1,14 +1,19 @@
 //! Flame Comics' mixed comic and novel catalog and public readers.
 
+mod access;
+mod embedded;
+mod home;
+mod settings;
+
 use ito_rs::controls::{ChoiceOption, Control, ControlSection, OptionSource, SearchCapabilities};
 use ito_rs::models::manga::{ContentRating, Manga, Status, Viewer};
 use ito_rs::models::novel::{self, Novel};
 use ito_rs::models::{
-    Chapter, ContentKind, FilterItem, FilterValue, HomeComponent, HomeComponentValue, HomeLayout,
-    LinkValue, Listing, MediaEntry, MediaKind, MediaPageResult, Page, PageContent,
-    PluginImageRequest,
+    CatalogCompleteness, CatalogScope, Chapter, ChapterCatalog, ContentKind, FilterItem,
+    FilterValue, HomeLayout, LinkValue, Listing, MediaEntry, MediaKind, MediaPageResult, Page,
+    PageContent, PluginImageRequest,
 };
-use ito_rs::net::Request;
+use ito_rs::net::{NetResponse, Request};
 use ito_rs::provider::SourceProvider;
 use ito_rs::{Error, Result};
 use scraper::{ElementRef, Html, Selector};
@@ -49,14 +54,39 @@ fn is_challenge_page(body: &[u8]) -> bool {
 fn verification_required() -> Error {
     Error::NeedsLogin("Complete Flame Comics verification in the browser".into())
 }
-fn request(path: &str) -> Result<String> {
+struct Fetched {
+    body: String,
+    server_time: Option<f64>,
+}
+fn get_request(path: &str) -> Request {
     let mut req = Request::get(format!("{ORIGIN}{path}"));
     req.header("Referer", REFERER);
-    let response = req.send()?;
+    req
+}
+fn fetched(response: NetResponse) -> Result<Fetched> {
     if let Some(error) = response_error(response.status, &response.body) {
         return Err(error);
     }
-    String::from_utf8(response.body).map_err(|_| malformed())
+    let server_time = response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("date"))
+        .and_then(|(_, value)| access::http_date(value));
+    let body = String::from_utf8(response.body).map_err(|_| malformed())?;
+    Ok(Fetched { body, server_time })
+}
+fn fetch(path: &str) -> Result<Fetched> {
+    fetched(get_request(path).send()?)
+}
+fn fetch_all(paths: &[String]) -> Vec<Result<Fetched>> {
+    let requests: Vec<Request> = paths.iter().map(|path| get_request(path)).collect();
+    Request::send_all(&requests)
+        .into_iter()
+        .map(|response| response.and_then(fetched))
+        .collect()
+}
+fn request(path: &str) -> Result<String> {
+    fetch(path).map(|page| page.body)
 }
 fn selector(css: &str) -> Result<Selector> {
     Selector::parse(css).map_err(|_| Error::Html("Invalid source selector".into()))
@@ -64,15 +94,10 @@ fn selector(css: &str) -> Result<Selector> {
 fn attr(node: &ElementRef<'_>, name: &str) -> Option<String> {
     node.value().attr(name).map(str::to_owned)
 }
-/// The page data the site renders into its own document; script text is read directly.
 fn next_data(html: &str) -> Result<Value> {
-    let root = Html::parse_document(html);
-    let script = selector("script#__NEXT_DATA__")?;
-    let node = root.select(&script).next().ok_or_else(malformed)?;
-    let text = node.text().collect::<String>();
-    let data: Value = serde_json::from_str(&text).map_err(|_| malformed())?;
-    data.pointer("/props/pageProps")
-        .cloned()
+    embedded::document(html)?
+        .pointer_mut("/props/pageProps")
+        .map(Value::take)
         .filter(Value::is_object)
         .ok_or_else(malformed)
 }
@@ -167,6 +192,7 @@ fn cover(item: &Value, kind: MediaKind, id: &str) -> Option<String> {
         "{IMAGE_ORIGIN}/uploads/images/{folder}/{id}/{name}{stamp}"
     ))
 }
+#[derive(Clone)]
 struct CatalogEntry {
     manga: Manga,
     kind: MediaKind,
@@ -174,6 +200,7 @@ struct CatalogEntry {
     status_label: String,
     year: Option<i64>,
     likes: i64,
+    popularity_rank: Option<i64>,
 }
 impl CatalogEntry {
     fn into_media(self) -> MediaEntry {
@@ -245,7 +272,7 @@ fn parse_entry(item: &Value) -> Result<CatalogEntry> {
         title: string(item, "title").ok_or_else(malformed)?,
         authors: strings(item.get("author")),
         artist: strings(item.get("artist")).map(|v| v.join(", ")),
-        description: string(item, "description"),
+        description: string(item, "description").and_then(|d| clean_description(&d)),
         tags,
         cover: cover(item, kind, &id),
         url: Some(format!("{ORIGIN}/{}/{id}", route(kind))),
@@ -270,6 +297,10 @@ fn parse_entry(item: &Value) -> Result<CatalogEntry> {
             .get("likes")
             .and_then(Value::as_i64)
             .unwrap_or_default(),
+        popularity_rank: item
+            .get("popularityRank")
+            .and_then(Value::as_i64)
+            .filter(|n| *n > 0),
     })
 }
 fn parse_catalog(data: &Value) -> Result<Vec<CatalogEntry>> {
@@ -295,11 +326,28 @@ fn paged(entries: Vec<MediaEntry>, requested: i32) -> Result<MediaPageResult> {
         has_next_page,
     })
 }
+#[cfg(test)]
 fn parse_chapters(data: &Value, kind: MediaKind, id: &str) -> Result<Vec<Chapter>> {
+    parse_chapters_at(data, kind, id, None)
+}
+fn parse_chapters_at(
+    data: &Value,
+    kind: MediaKind,
+    id: &str,
+    now: Option<f64>,
+) -> Result<Vec<Chapter>> {
     let values = data
         .get("chapters")
         .and_then(Value::as_array)
         .ok_or_else(malformed)?;
+    let rolling = data
+        .get(if kind == MediaKind::Novel {
+            "novels"
+        } else {
+            "series"
+        })
+        .map(|series| access::rolling_locked_numbers(series, values))
+        .unwrap_or_default();
     let mut seen = HashSet::new();
     let mut chapters = Vec::with_capacity(values.len());
     for value in values {
@@ -328,7 +376,7 @@ fn parse_chapters(data: &Value, kind: MediaKind, id: &str) -> Result<Vec<Chapter
             date_updated: value.get("release_date").and_then(numeric),
             url: Some(format!("{ORIGIN}/{}/{id}/{key}", route(kind))),
             lang: Some("en".into()),
-            paywalled: chapter_paywall(value),
+            paywalled: access::chapter_locked(value, &rolling, now),
             ..Chapter::new(key, content_kind)
         });
     }
@@ -340,23 +388,12 @@ fn parse_chapters(data: &Value, kind: MediaKind, id: &str) -> Result<Vec<Chapter
     });
     Ok(chapters)
 }
-/// Access from the chapter DTO alone, with no reader fetch. A recorded `public_release` means the
-/// chapter was released: every sampled chapter with one was `isPublic` (10 of 10 on novel 8).
-/// Nothing in the DTO proves a priced chapter is locked (unreleased priced chapters were locked in
-/// 77 samples and public in 91), so those stay unknown and the reader refuses them when opened.
-fn chapter_paywall(value: &Value) -> Option<bool> {
-    let price = value.get("price").and_then(numeric)?;
-    if price <= 0.0 || value.get("public_release").and_then(numeric).is_some() {
-        Some(false)
-    } else {
-        None
-    }
-}
 fn detail(kind: MediaKind, id: &str, needs_units: bool) -> Result<MediaEntry> {
     if !matches!(kind, MediaKind::Manga | MediaKind::Novel) || !valid_id(id) {
         return Err(Error::Unsupported);
     }
-    let data = next_data(&request(&format!("/{}/{id}", route(kind)))?)?;
+    let page = fetch(&format!("/{}/{id}", route(kind)))?;
+    let data = next_data(&page.body)?;
     let item = data
         .get(if kind == MediaKind::Novel {
             "novels"
@@ -368,8 +405,12 @@ fn detail(kind: MediaKind, id: &str, needs_units: bool) -> Result<MediaEntry> {
     if entry.kind != kind || entry.manga.key != id {
         return Err(malformed());
     }
+    entry.manga.description = with_alt_titles(entry.manga.description.take(), item);
     if needs_units {
-        entry.manga.chapters = Some(parse_chapters(&data, kind, id)?);
+        let all = parse_chapters_at(&data, kind, id, page.server_time)?;
+        let (chapters, catalog) = visible_chapters(all, settings::show_locked()?);
+        entry.manga.chapters = Some(chapters);
+        entry.manga.catalog = Some(catalog);
     }
     Ok(entry.into_media())
 }
@@ -381,7 +422,7 @@ fn select_control(
 ) -> Control {
     let options = values
         .into_iter()
-        .map(|v| ChoiceOption::new(v.clone(), v))
+        .map(|v| ChoiceOption::new(v.clone(), if v == "all" { "All".into() } else { v }))
         .collect();
     Control::select(
         id,
@@ -392,7 +433,7 @@ fn select_control(
 }
 /// Sorts catalog entries in the Browse order shared by the home row and the `browse` listing.
 fn sort_browse(entries: &mut [CatalogEntry]) {
-    entries.sort_by(|a, b| a.manga.title.cmp(&b.manga.title));
+    entries.sort_by_cached_key(|entry| entry.manga.title.to_lowercase());
 }
 /// SDK inline option lists hold at most 256 entries, including the leading `all` option.
 const MAX_INLINE_OPTIONS: usize = 256;
@@ -433,11 +474,16 @@ fn build_search_capabilities(entries: &[CatalogEntry]) -> SearchCapabilities {
     capabilities.flags = SearchCapabilities::BROWSE
         | SearchCapabilities::FILTERS_WITH_QUERY
         | SearchCapabilities::SORT_WITH_QUERY;
-    capabilities.sort = Some(select_control(
+    capabilities.sort = Some(Control::select(
         "sort",
         "Sort",
-        ["title".into(), "popular".into()],
-        "title",
+        OptionSource::inline(vec![
+            ChoiceOption::new("title", "Title (A–Z)"),
+            ChoiceOption::new("title-desc", "Title (Z–A)"),
+            ChoiceOption::new("popular", "Popular"),
+            ChoiceOption::new("popular-asc", "Popular (lowest first)"),
+        ]),
+        Some("title".into()),
     ));
     capabilities.sections.push(
         ControlSection::new("catalog", "Catalog")
@@ -621,90 +667,74 @@ fn reader_images(html: &str, series: &str, token: &str) -> Result<Vec<String>> {
     }
     Ok(urls)
 }
+fn clean_description(html: &str) -> Option<String> {
+    let blocks = paragraphs(html).ok()?;
+    let text = blocks
+        .into_iter()
+        .filter_map(|block| match block {
+            PageContent::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    (!text.is_empty()).then_some(text)
+}
+fn with_alt_titles(description: Option<String>, item: &Value) -> Option<String> {
+    let mut seen = HashSet::new();
+    let titles = item
+        .get("altTitles")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && seen.insert(t.to_lowercase()))
+        .collect::<Vec<_>>();
+    if titles.is_empty() {
+        return description;
+    }
+    let line = format!("Alternative titles: {}", titles.join("; "));
+    Some(match description {
+        Some(text) => format!("{text}\n\n{line}"),
+        None => line,
+    })
+}
+fn visible_chapters(all: Vec<Chapter>, show_locked: bool) -> (Vec<Chapter>, ChapterCatalog) {
+    let total = all.len();
+    let chapters: Vec<_> = all
+        .into_iter()
+        .filter(|chapter| show_locked || chapter.paywalled != Some(true))
+        .collect();
+    let completeness = if chapters.len() == total {
+        CatalogCompleteness::Complete
+    } else {
+        CatalogCompleteness::Partial
+    };
+    (
+        chapters,
+        ChapterCatalog {
+            scope: CatalogScope::Visible,
+            completeness,
+        },
+    )
+}
+fn popular_order(a: &CatalogEntry, b: &CatalogEntry) -> std::cmp::Ordering {
+    a.popularity_rank
+        .unwrap_or(i64::MAX)
+        .cmp(&b.popularity_rank.unwrap_or(i64::MAX))
+        .then_with(|| b.likes.cmp(&a.likes))
+        .then_with(|| a.manga.title.cmp(&b.manga.title))
+}
 impl SourceProvider for FlameComics {
     const KINDS: &'static [MediaKind] = &[MediaKind::Manga, MediaKind::Novel];
     fn get_home() -> Result<HomeLayout> {
-        let mut entries = catalog()?;
-        entries.sort_by_key(|entry| std::cmp::Reverse(entry.likes));
-        let popular = entries
-            .iter()
-            .take(12)
-            .map(|e| to_media(e.manga.clone(), e.kind))
-            .collect();
-        let novels = entries
-            .iter()
-            .filter(|e| e.kind == MediaKind::Novel)
-            .take(12)
-            .map(|e| to_media(e.manga.clone(), e.kind))
-            .collect();
-        let browse = {
-            let mut all = entries;
-            sort_browse(&mut all);
-            all.into_iter()
-                .take(12)
-                .map(CatalogEntry::into_media)
-                .collect::<Vec<_>>()
-        };
-        Ok(HomeLayout {
-            components: vec![
-                HomeComponent {
-                    title: Some("Popular".into()),
-                    subtitle: None,
-                    value: HomeComponentValue::MediaScroller(
-                        popular,
-                        Some(Listing {
-                            id: "popular".into(),
-                            name: "Popular".into(),
-                            kind: 0,
-                        }),
-                    ),
-                },
-                HomeComponent {
-                    title: Some("Novels".into()),
-                    subtitle: None,
-                    value: HomeComponentValue::MediaScroller(
-                        novels,
-                        Some(Listing {
-                            id: "novels".into(),
-                            name: "Novels".into(),
-                            kind: 0,
-                        }),
-                    ),
-                },
-                HomeComponent {
-                    title: Some("Browse all".into()),
-                    subtitle: None,
-                    value: HomeComponentValue::MediaScroller(
-                        browse,
-                        Some(Listing {
-                            id: "browse".into(),
-                            name: "Browse all".into(),
-                            kind: 0,
-                        }),
-                    ),
-                },
-            ],
-        })
+        home::home()
     }
     fn get_listing(listing: Listing, page: i32) -> Result<MediaPageResult> {
-        let mut entries = catalog()?;
-        match listing.id.as_str() {
-            "browse" => sort_browse(&mut entries),
-            "popular" => entries.sort_by(|a, b| {
-                b.likes
-                    .cmp(&a.likes)
-                    .then_with(|| a.manga.title.cmp(&b.manga.title))
-            }),
-            "novels" => {
-                entries.retain(|e| e.kind == MediaKind::Novel);
-                entries.sort_by_key(|entry| std::cmp::Reverse(entry.likes));
-            }
-            _ => return Err(Error::Unsupported),
-        }
-        paged(
-            entries.into_iter().map(CatalogEntry::into_media).collect(),
-            page,
-        )
+        home::listing(&listing.id, page)
+    }
+    fn get_settings_form() -> Result<ito_rs::controls::SettingsForm> {
+        Ok(settings::form())
     }
     fn get_search_capabilities(kind: Option<MediaKind>) -> Result<SearchCapabilities> {
         search_capabilities(kind)
@@ -755,7 +785,14 @@ impl SourceProvider for FlameComics {
                         });
                     }
                 }
-                "sort" if value == "title" || value == "popular" => sort = value,
+                "sort"
+                    if matches!(
+                        value.as_str(),
+                        "title" | "title-desc" | "popular" | "popular-asc"
+                    ) =>
+                {
+                    sort = value
+                }
                 _ => return Err(Error::Unsupported),
             }
         }
@@ -784,14 +821,17 @@ impl SourceProvider for FlameComics {
                         .is_some_and(|s| s.to_lowercase().contains(&query))
             });
         }
-        if sort == "popular" {
-            entries.sort_by(|a, b| {
-                b.likes
-                    .cmp(&a.likes)
-                    .then_with(|| a.manga.title.cmp(&b.manga.title))
-            });
-        } else {
-            entries.sort_by_cached_key(|e| e.manga.title.to_lowercase());
+        match sort.as_str() {
+            "popular" => entries.sort_by(popular_order),
+            "popular-asc" => entries.sort_by(|a, b| popular_order(b, a)),
+            "title-desc" => {
+                entries.sort_by_cached_key(|e| std::cmp::Reverse(e.manga.title.to_lowercase()))
+            }
+            _ => sort_browse(&mut entries),
+        }
+        if !query.is_empty() {
+            // Stable: title matches first, each group keeping the requested order.
+            entries.sort_by_cached_key(|e| !e.manga.title.to_lowercase().contains(&query));
         }
         paged(
             entries.into_iter().map(CatalogEntry::into_media).collect(),
@@ -936,7 +976,7 @@ mod tests {
         );
         assert_eq!(chapters[0].chapter, Some(0.0));
         assert_eq!(chapters[1].chapter, Some(12.5));
-        assert_eq!(chapters[1].paywalled, None);
+        assert_eq!(chapters[1].paywalled, Some(false));
         assert_eq!(chapters[1].date_updated, Some(1234.0));
         assert_eq!(chapters[1].kind, ContentKind::Text);
         assert!(
@@ -1071,15 +1111,20 @@ mod tests {
         assert_eq!(texts(&content), ["Intro", "Inner", "Tail"]);
     }
     #[test]
-    fn chapter_access_is_public_only_when_release_is_recorded() {
+    fn chapter_access_without_policy_is_free_unless_a_release_is_scheduled() {
         let data = json!({"chapters":[
             {"token":"0000000000000001","chapter":"1","price":"0.00"},
             {"token":"0000000000000002","chapter":"2","price":"50.00"},
             {"token":"0000000000000003","chapter":"3","price":"50.00","public_release":1786152471},
             {"token":"0000000000000004","chapter":"4"}]});
-        let chapters = parse_chapters(&data, MediaKind::Novel, "5").expect("chapters");
+        let chapters = parse_chapters_at(&data, MediaKind::Novel, "5", Some(1_796_057_117.0))
+            .expect("chapters");
         let access: Vec<_> = chapters.iter().map(|c| c.paywalled).collect();
-        assert_eq!(access, [Some(false), None, Some(false), None]);
+        assert_eq!(access, [Some(false), Some(false), Some(false), Some(false)]);
+        assert_eq!(
+            parse_chapters(&data, MediaKind::Novel, "5").expect("chapters")[2].paywalled,
+            None
+        );
     }
     #[test]
     fn capabilities_pass_sdk_validation_with_missing_status_and_sentinel_values() {
@@ -1145,5 +1190,37 @@ mod tests {
         assert!(!valid_token("N9tCZqVUzU3Mgf0"));
         assert!(!valid_token("N9tCZqVUzU3Mgf0-"));
         assert!(!valid_token("N9tCZqVUzU3Mgf0/"));
+    }
+    #[test]
+    fn detail_text_decodes_html_and_deduplicates_trimmed_alternative_titles() {
+        let text = clean_description(
+            "<p>A former pro gamer.</p><script>ad()</script><p>Earth &amp; the System.</p>",
+        );
+        assert_eq!(
+            text.as_deref(),
+            Some("A former pro gamer.\n\nEarth & the System.")
+        );
+        let full = with_alt_titles(text, &json!({"altTitles":[" 어린 신인데 키워주시죠 ","", "I’m a Young God, Please Raise Me","어린 신인데 키워주시죠"]})).expect("description");
+        assert!(full.ends_with(
+            "Alternative titles: 어린 신인데 키워주시죠; I’m a Young God, Please Raise Me"
+        ));
+        assert!(clean_description("<p></p>").is_none());
+    }
+    #[test]
+    fn hiding_early_access_preserves_keys_and_marks_catalog_partial() {
+        let data = json!({"novels":{"unlock_policy":"ROLLING_LATEST","locked_chapter_count":1},
+            "chapters":[
+                {"token":"f95b767fc90cde40","chapter":"66.00","price":"50.00","release_date":1785166238},
+                {"token":"e96a4be50de44ff8","chapter":"67.00","price":"50.00","release_date":1785166239}]});
+        let all = parse_chapters(&data, MediaKind::Novel, "12").expect("chapters");
+        let (shown, catalog) = visible_chapters(all.clone(), true);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(catalog.completeness, CatalogCompleteness::Complete);
+        let (visible, catalog) = visible_chapters(all, false);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].key, "f95b767fc90cde40");
+        assert_eq!(catalog.completeness, CatalogCompleteness::Partial);
+        assert_eq!(catalog.scope, CatalogScope::Visible);
+        ito_rs::catalog::validate_chapters(&visible).expect("valid chapters");
     }
 }
