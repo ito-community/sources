@@ -35,8 +35,12 @@ pub struct View {
     pub server: u8,
 }
 
+pub fn is_listed(item: &ListItem) -> bool {
+    !item.blacklisted && item.id > 0 && !item.tag_ids.iter().copied().any(is_blocked_id)
+}
+
 pub fn list_item(item: &ListItem, view: &View) -> Option<Manga> {
-    if item.blacklisted || item.id <= 0 || item.tag_ids.iter().copied().any(is_blocked_id) {
+    if !is_listed(item) {
         return None;
     }
     let mut manga = card(
@@ -129,7 +133,7 @@ fn card(
         tags,
         cover,
         url: Some(gallery_url(id)),
-        status: Status::Completed,
+        status: Status::Unknown,
         content_rating: ContentRating::Nsfw,
         nsfw: 1,
         viewer,

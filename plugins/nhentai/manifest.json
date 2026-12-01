@@ -1,8 +1,8 @@
 {
     "id": "com.ito.community.nhentai",
     "name": "nhentai",
-    "version": "1.0.3",
-    "min_app_version": "1.5.0",
+    "version": "1.1.0",
+    "min_app_version": "1.5.1",
     "url": "https://nhentai.net",
     "sourceUrl": "https://github.com/ito-community/sources",
     "contentRating": 2,
