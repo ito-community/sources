@@ -5,6 +5,7 @@
 mod api;
 mod controls;
 mod gallery;
+mod home;
 mod images;
 mod query;
 
@@ -14,12 +15,12 @@ use ito_rs::controls::{
 };
 use ito_rs::models::manga::{Manga, PageResult};
 use ito_rs::models::{
-    FilterItem, HomeComponent, HomeComponentValue, HomeLayout, Link, LinkValue, Listing, Page,
-    PluginImageRequest, SettingIssue, SettingsAction, SettingsSchema,
+    FilterItem, HomeLayout, LinkValue, Listing, Page, PluginImageRequest, SettingIssue,
+    SettingsAction, SettingsSchema,
 };
 use ito_rs::provider::MangaProvider;
 use ito_rs::{Error, Result};
-use query::{SearchParts, Sort};
+use query::Sort;
 
 const RANDOM_ATTEMPTS: u8 = 3;
 
@@ -27,31 +28,7 @@ struct NHentai;
 
 impl MangaProvider for NHentai {
     fn get_home() -> Result<HomeLayout> {
-        let parts = controls::browse_parts()?;
-        let view = controls::view()?;
-        let mut components = Vec::new();
-        let mut failure = None;
-        for (title, sort, kind) in [
-            ("Popular today", Sort::PopularToday, Section::Featured),
-            ("Popular this week", Sort::PopularWeek, Section::Ranked),
-            ("Popular this month", Sort::PopularMonth, Section::List),
-            ("Latest", Sort::Date, Section::Scroller),
-        ] {
-            match section(title, sort, kind, &parts, &view) {
-                Ok(Some(component)) => components.push(component),
-                Ok(None) => {}
-                Err(err) => {
-                    failure.get_or_insert(err);
-                }
-            }
-        }
-        components.push(browse_links());
-        if components.len() == 1 {
-            return Err(
-                failure.unwrap_or_else(|| Error::Server("nhentai returned no galleries".into()))
-            );
-        }
-        Ok(HomeLayout { components })
+        home::home()
     }
 
     fn get_settings() -> Option<SettingsSchema> {
@@ -110,6 +87,12 @@ impl MangaProvider for NHentai {
             "random" => random_page(&view),
             "favorites" => {
                 let response = api::favorites(page)?;
+                Ok(page_result(response, page, &view))
+            }
+            id if id.starts_with("tag:") => {
+                let mut parts = controls::browse_parts()?;
+                home::apply_tile(id, &mut parts)?;
+                let response = api::search(&parts.build(), page, Sort::Date)?;
                 Ok(page_result(response, page, &view))
             }
             id => {
@@ -174,80 +157,6 @@ impl MangaProvider for NHentai {
 }
 
 ito_rs::export_manga_plugin!(NHentai);
-
-enum Section {
-    Featured,
-    Ranked,
-    List,
-    Scroller,
-}
-
-fn section(
-    title: &str,
-    sort: Sort,
-    kind: Section,
-    parts: &SearchParts,
-    view: &View,
-) -> Result<Option<HomeComponent>> {
-    let response = api::search(&parts.build(), 1, sort)?;
-    let mut entries = map_list(&response.result, view);
-    if entries.is_empty() {
-        return Ok(None);
-    }
-    if matches!(kind, Section::Featured) {
-        entries.truncate(12);
-    }
-    let listing = listing_for(sort, title);
-    let value = match kind {
-        Section::Featured => HomeComponentValue::BigScroller(entries, Some(8.0)),
-        Section::Ranked => HomeComponentValue::MangaList(true, Some(5), entries, Some(listing)),
-        Section::List => HomeComponentValue::MangaList(false, None, entries, Some(listing)),
-        Section::Scroller => HomeComponentValue::Scroller(entries, Some(listing)),
-    };
-    Ok(Some(HomeComponent {
-        title: Some(title.into()),
-        subtitle: None,
-        value,
-    }))
-}
-
-fn browse_links() -> HomeComponent {
-    HomeComponent {
-        title: Some("Browse".into()),
-        subtitle: None,
-        value: HomeComponentValue::Links(vec![
-            link("Popular all time", "popular"),
-            link("Random", "random"),
-            link("Favorites", "favorites"),
-        ]),
-    }
-}
-
-fn link(title: &str, id: &str) -> Link {
-    Link {
-        title: title.into(),
-        value: Some(LinkValue::Listing(Listing {
-            id: id.into(),
-            name: title.into(),
-            kind: 0,
-        })),
-    }
-}
-
-fn listing_for(sort: Sort, title: &str) -> Listing {
-    let id = match sort {
-        Sort::Date => "latest",
-        Sort::PopularToday => "popular-today",
-        Sort::PopularWeek => "popular-week",
-        Sort::PopularMonth => "popular-month",
-        Sort::Popular => "popular",
-    };
-    Listing {
-        id: id.into(),
-        name: title.into(),
-        kind: 0,
-    }
-}
 
 fn id_page(id: i64, view: &View) -> Result<PageResult> {
     match api::gallery(id) {

@@ -10,7 +10,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 const API: &str = "https://nhentai.net/api/v2";
-const USER_AGENT: &str = "nhentai/1.0.3 (https://github.com/ito-community/sources)";
+const USER_AGENT: &str = concat!(
+    "nhentai/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/ito-community/sources)"
+);
 const REFERER: &str = "https://nhentai.net/";
 
 #[derive(Debug, Deserialize)]
@@ -140,6 +144,55 @@ pub fn gallery(id: i64) -> Result<Gallery> {
     get(&format!("{API}/galleries/{id}"))
 }
 
+/// Optional home enrichment, bounded by the caller to respect the public detail limit.
+/// A failed request leaves the listing card usable; it never changes saved credentials.
+/// A rejected key is retried once, without it, for just the requests it rejected.
+pub fn gallery_batch(ids: &[i64]) -> Vec<Option<Gallery>> {
+    let key = api_key();
+    let calls: Vec<Call> = ids
+        .iter()
+        .map(|id| Call {
+            url: format!("{API}/galleries/{id}"),
+            method: "GET",
+            body: None,
+        })
+        .collect();
+    let requests: Vec<Request> = calls
+        .iter()
+        .map(|call| build(call, key.as_deref()))
+        .collect();
+    let mut results = Request::send_all(&requests);
+    if key.is_some() {
+        let rejected: Vec<usize> = results
+            .iter()
+            .enumerate()
+            .filter(|(_, result)| matches!(result, Ok(response) if response.status == 401))
+            .map(|(index, _)| index)
+            .collect();
+        if !rejected.is_empty() {
+            let retries: Vec<Request> = rejected
+                .iter()
+                .map(|&index| build(&calls[index], None))
+                .collect();
+            for (index, result) in rejected.into_iter().zip(Request::send_all(&retries)) {
+                results[index] = result;
+            }
+        }
+    }
+    results
+        .into_iter()
+        .zip(ids)
+        .map(|(result, id)| {
+            let response = result.ok()?;
+            if !(200..300).contains(&response.status) {
+                return None;
+            }
+            let gallery: Gallery = decode(response).ok()?;
+            (gallery.id == *id).then_some(gallery)
+        })
+        .collect()
+}
+
 pub fn random_id() -> Result<i64> {
     let body: RandomId = get(&format!("{API}/galleries/random"))?;
     if body.id <= 0 {
@@ -242,19 +295,24 @@ fn execute(call: &Call, fallback: bool) -> Result<ito_rs::net::NetResponse> {
 }
 
 fn dispatch(call: &Call, authorize: bool) -> Result<ito_rs::net::NetResponse> {
+    let key = authorize.then(api_key).flatten();
+    build(call, key.as_deref()).send()
+}
+
+/// The one place request headers are set. `key` is sent only when present.
+fn build(call: &Call, key: Option<&str>) -> Request {
     let mut request = Request::new(&call.url, call.method);
     request.header("User-Agent", USER_AGENT);
     request.header("Accept", "application/json");
     request.header("Referer", REFERER);
-    let key = authorize.then(api_key).flatten();
-    if let Some(key) = &key {
+    if let Some(key) = key {
         request.header("Authorization", &format!("Key {key}"));
     }
     if let Some(body) = &call.body {
         request.header("Content-Type", "application/json");
         request.body(body);
     }
-    request.send()
+    request
 }
 
 fn decode<T: DeserializeOwned>(response: ito_rs::net::NetResponse) -> Result<T> {

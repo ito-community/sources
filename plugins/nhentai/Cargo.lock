@@ -69,8 +69,8 @@ dependencies = [
 
 [[package]]
 name = "ito-rs"
-version = "0.8.0"
-source = "git+https://github.com/AtiinLabs/ito-rs?rev=213ccaa26b7d7c3bc68f5399ba12ef8414f187a9#213ccaa26b7d7c3bc68f5399ba12ef8414f187a9"
+version = "0.11.0"
+source = "git+https://github.com/AtiinLabs/ito-rs?rev=1099ef6f47ee9d1b9eddd73ff3ae408747348e9f#1099ef6f47ee9d1b9eddd73ff3ae408747348e9f"
 dependencies = [
  "postcard",
  "serde",
@@ -101,7 +101,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "nhentai"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "ito-rs",
  "serde",
