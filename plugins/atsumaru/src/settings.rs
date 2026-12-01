@@ -31,6 +31,8 @@ pub const SPOTLIGHT_GENRE: &str = "discover_spotlight_genre";
 pub const EXCLUDE_SCANLATORS: &str = "chapters_exclude_scanlators";
 pub const PREFERRED_SCANLATORS: &str = "chapters_preferred_scanlators";
 pub const ALTERNATIVES: &str = "chapters_alternatives";
+pub const SHOW_LOCKED: &str = "chapters_show_locked";
+pub const HOME_GENRES: &str = "home_genres";
 
 /// Tag groups the site's taxonomy uses, each with its own exclusion field. Tag names are
 /// unique across groups, so a name resolves wherever it is entered; tags from groups the site
@@ -454,6 +456,12 @@ fn discover_settings() -> Vec<Setting> {
             )
         })
         .collect();
+    settings.push(toggle(
+        HOME_GENRES,
+        "Discover · Genres",
+        "Show genre shortcuts at the end of the source's home page.",
+        true,
+    ));
     settings.extend([
         period_picker(POPULARITY_PERIOD, "Popular", Period::Daily),
         period_picker(BOOKMARK_PERIOD, "Most Bookmarked", Period::Monthly),
@@ -469,6 +477,12 @@ fn discover_settings() -> Vec<Setting> {
 
 fn chapter_settings() -> Vec<Setting> {
     vec![
+        toggle(
+            SHOW_LOCKED,
+            "Chapters · Show locked chapters",
+            "Lists chapters the site marks as locked, such as paid or early-access ones. They are read on the original site, not here.",
+            true,
+        ),
         text(
             EXCLUDE_SCANLATORS,
             "Chapters · Hidden scanlators",
@@ -566,6 +580,8 @@ pub struct ChapterPreferences {
     pub hidden_scanlators: Vec<String>,
     pub preferred_scanlators: Vec<String>,
     pub alternatives: Alternatives,
+    /// Whether chapters locked on their source are listed.
+    pub show_locked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -574,6 +590,8 @@ pub struct Preferences {
     pub search: SearchPreferences,
     pub chapters: ChapterPreferences,
     pub spotlight_genre: Option<String>,
+    /// Whether the home page shows genre shortcuts.
+    pub show_genres: bool,
     enabled_sections: Vec<&'static str>,
     periods: Vec<(&'static str, Period)>,
     issues: Vec<SettingIssue>,
@@ -698,7 +716,9 @@ impl Preferences {
                 Alternatives::name,
                 Alternatives::ShowAll,
             ),
+            show_locked: parser.toggle(SHOW_LOCKED, true),
         };
+        let show_genres = parser.toggle(HOME_GENRES, true);
         let enabled_sections = SECTIONS
             .iter()
             .filter(|section| parser.toggle(section.id, section.enabled_by_default))
@@ -730,6 +750,7 @@ impl Preferences {
             search,
             chapters,
             spotlight_genre: spotlight_genre.into_iter().next(),
+            show_genres,
             enabled_sections,
             periods,
             issues: parser.issues,
@@ -1078,5 +1099,18 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), count);
+    }
+    #[test]
+    fn home_genres_and_locked_chapters_can_be_hidden_without_changing_old_preferences() {
+        let defaults = Preferences::parse(|_| None);
+        assert!(defaults.show_genres);
+        assert!(defaults.chapters.show_locked);
+        let changed = Preferences::parse(|key| {
+            matches!(key, SHOW_LOCKED | HOME_GENRES).then(|| "false".into())
+        });
+        assert!(!changed.show_genres);
+        assert!(!changed.chapters.show_locked);
+        assert_eq!(changed.content, defaults.content);
+        assert_eq!(changed.search, defaults.search);
     }
 }

@@ -10,9 +10,8 @@ use ito_rs::catalog::{
 use ito_rs::models::manga::{self, ContentRating, Manga, Viewer};
 use ito_rs::models::novel::{self, Novel};
 use ito_rs::models::{
-    Chapter, ContentKind, FilterItem, HomeComponent, HomeComponentValue, HomeLayout, LinkValue,
-    Listing, MediaEntry, MediaKind, MediaPageResult, Page, PageContent, SettingIssue,
-    SettingsAction, SettingsSchema,
+    Chapter, ContentKind, FilterItem, HomeLayout, LinkValue, Listing, MediaEntry, MediaKind,
+    MediaPageResult, Page, PageContent, SettingIssue, SettingsAction, SettingsSchema,
 };
 use ito_rs::net::{NetResponse, Request};
 use ito_rs::provider::SourceProvider;
@@ -21,6 +20,7 @@ use serde::de::DeserializeOwned;
 
 mod chapters;
 mod controls;
+mod home;
 mod links;
 mod models;
 mod query;
@@ -70,7 +70,7 @@ thread_local! {
     static TAXONOMY: RefCell<Option<Rc<Taxonomy>>> = const { RefCell::new(None) };
 }
 
-/// Genre and tag names, fetched once per plugin instance and only when a setting names one.
+/// Genre and tag names, cached per instance and fetched only when resolving named filters.
 fn taxonomy() -> Result<Rc<Taxonomy>> {
     if let Some(cached) = TAXONOMY.with_borrow(Clone::clone) {
         return Ok(cached);
@@ -182,10 +182,19 @@ struct Listed {
     status: Option<String>,
     authors: Option<Vec<String>>,
     rating: ContentRating,
+    extras: home::Extras,
 }
 
 impl Listed {
     fn from_document(document: SearchDocument, ceiling: Rating) -> Self {
+        let extras = home::Extras {
+            score: document.mb_rating,
+            summary: document.synopsis,
+            year: document.release_year,
+            chapters: document.chapter_count,
+            genre_ids: document.genre_ids.unwrap_or_default(),
+            ..Default::default()
+        };
         let rating = content_rating(
             document.mb_content_rating.as_deref(),
             document.is_adult.unwrap_or(false),
@@ -200,6 +209,17 @@ impl Listed {
             status: document.status,
             authors: document.authors.filter(|authors| !authors.is_empty()),
             rating,
+            extras,
+        }
+    }
+
+    fn into_home(mut self) -> home::Item {
+        let extras = std::mem::take(&mut self.extras);
+        let mut extras = extras;
+        extras.origin = self.origin.clone();
+        home::Item {
+            entry: self.into_entry(),
+            extras,
         }
     }
 
@@ -268,6 +288,21 @@ fn search_result(response: &NetResponse, page: i32, ceiling: Rating) -> Result<M
             .hits
             .into_iter()
             .map(|hit| Listed::from_document(hit.document, ceiling).into_entry())
+            .collect(),
+    })
+}
+
+fn search_loaded(response: &NetResponse, page: i32, ceiling: Rating) -> Result<home::Loaded> {
+    let response: SearchResponse = decode(response.status, &response.body)?;
+    let shown = usize::try_from(page.max(1))
+        .unwrap_or(1)
+        .saturating_mul(PAGE_SIZE);
+    Ok(home::Loaded {
+        has_next_page: response.found > shown,
+        items: response
+            .hits
+            .into_iter()
+            .map(|hit| Listed::from_document(hit.document, ceiling).into_home())
             .collect(),
     })
 }
@@ -432,7 +467,7 @@ fn page_plan_with(
         }
         SectionSource::Trending => {
             let filters = query::catalog_filters(content, &mediums, blocked);
-            query::search_url("", page, filters, Sort::Trending)
+            query::featured_url(page, filters, Sort::Trending)
         }
         SectionSource::GenreSpotlight => {
             let genre = spotlight_genre.ok_or_else(|| {
@@ -452,7 +487,7 @@ fn page_plan_with(
 
 /// A section page's first response: its entries, or a feed whose entries wait on a catalog lookup.
 enum FirstPage {
-    Ready(MediaPageResult),
+    Ready(home::Loaded),
     Feed {
         has_next_page: bool,
         items: Vec<FeedItem>,
@@ -475,7 +510,7 @@ fn first_page(
             })
         }
         SectionSource::Trending | SectionSource::GenreSpotlight => {
-            Ok(FirstPage::Ready(search_result(&response, page, ceiling)?))
+            Ok(FirstPage::Ready(search_loaded(&response, page, ceiling)?))
         }
     }
 }
@@ -492,7 +527,7 @@ fn feed_lookup(items: &[FeedItem]) -> Option<Request> {
 /// Loads the first page of each plan. The first requests go out together, then the feeds' catalog
 /// lookups go out together, so each section doesn't add a round trip of its own. Results keep the
 /// plans' order.
-fn load_pages(preferences: &Preferences, plans: Vec<PagePlan>) -> Vec<Result<MediaPageResult>> {
+fn load_pages(preferences: &Preferences, plans: Vec<PagePlan>) -> Vec<Result<home::Loaded>> {
     let ceiling = preferences.content.max_rating;
     let (pages, requests): (Vec<(&'static Section, i32)>, Vec<Request>) = plans
         .into_iter()
@@ -513,7 +548,7 @@ fn load_pages(preferences: &Preferences, plans: Vec<PagePlan>) -> Vec<Result<Med
     let mut lookup_responses = Request::send_all(&lookups).into_iter();
     firsts
         .into_iter()
-        .map(|first| -> Result<MediaPageResult> {
+        .map(|first| -> Result<home::Loaded> {
             match first? {
                 FirstPage::Ready(page) => Ok(page),
                 FirstPage::Feed {
@@ -528,9 +563,9 @@ fn load_pages(preferences: &Preferences, plans: Vec<PagePlan>) -> Vec<Result<Med
                             .expect("send_all returns one result per lookup");
                         lookup_documents(&response?)?
                     };
-                    Ok(MediaPageResult {
+                    Ok(home::Loaded {
                         has_next_page,
-                        entries: rate_feed(items, &documents, &preferences.content),
+                        items: rate_feed(items, &documents, &preferences.content),
                     })
                 }
             }
@@ -544,7 +579,7 @@ fn rate_feed(
     items: Vec<FeedItem>,
     documents: &[SearchDocument],
     content: &ContentPreferences,
-) -> Vec<MediaEntry> {
+) -> Vec<home::Item> {
     let by_id: HashMap<&str, &SearchDocument> = documents
         .iter()
         .map(|document| (document.id.as_str(), document))
@@ -571,8 +606,14 @@ fn rate_feed(
                 medium: item.medium,
                 origin: item.origin,
                 rating,
+                extras: home::Extras {
+                    score: item
+                        .mb_rating
+                        .or(rated.and_then(|document| document.mb_rating)),
+                    ..Default::default()
+                },
             };
-            Some(listed.into_entry())
+            Some(listed.into_home())
         })
         .collect()
 }
@@ -588,8 +629,8 @@ fn feed_allows(rating: Option<Rating>, adult: bool, content: &ContentPreferences
     rating.is_none_or(|rating| rating <= content.max_rating)
 }
 
-/// The home page's sections. Their first pages load together, so the page takes a fixed number of
-/// round trips however many sections are enabled.
+/// Loads section pages together, then bounded detail lookups for featured titles and updates.
+/// Genre shortcuts resolve their names only when opened, without a home taxonomy request.
 fn home() -> Result<HomeLayout> {
     let preferences = preferences()?;
     let mut blocked: Option<Vec<String>> = None;
@@ -661,66 +702,141 @@ fn home() -> Result<HomeLayout> {
     }
 
     let pages = load_pages(&preferences, plans);
+    let mut loaded = Vec::new();
+    for ((section, title, _mediums), page) in shown.into_iter().zip(pages) {
+        loaded.push((
+            section,
+            title.clone(),
+            page.map_err(|error| in_section(error, &title))?,
+        ));
+    }
+    if let Some(error) = planning_error {
+        return Err(error);
+    }
+    let enrichment = enrich_home(&loaded, &preferences);
+    let genres = enrichment
+        .taxonomy
+        .as_ref()
+        .map_or(&[][..], |taxonomy| taxonomy.genres.as_slice());
     let mut components = Vec::new();
-    for ((section, title, mediums), page) in shown.into_iter().zip(pages) {
-        let entries = page.map_err(|error| in_section(error, &title))?.entries;
-        components.push(home_component(section, title, &mediums, entries));
+    let mut featured = None;
+    for (section, title, page) in loaded {
+        if section.id == "home_trending" {
+            featured = home::featured(section, title, page.items, &enrichment.details, genres);
+        } else {
+            components.extend(home::shelf(section, title, page.items, &enrichment.updates));
+        }
     }
-    match planning_error {
-        Some(error) => Err(error),
-        None => Ok(HomeLayout { components }),
+    if let Some(featured) = featured {
+        components.insert(0, featured);
     }
+    if preferences.show_genres {
+        components.extend(home::tiles(preferences.content.max_rating));
+    }
+    Ok(HomeLayout { components })
 }
 
-fn home_component(
-    section: &'static Section,
-    title: String,
-    mediums: &[Medium],
-    entries: Vec<MediaEntry>,
-) -> HomeComponent {
-    let listing = Some(Listing {
-        id: section.id.into(),
-        name: title.clone(),
-        kind: 0,
-    });
-    let value = match mediums {
-        [Medium::Comic] => HomeComponentValue::Scroller(
-            entries
-                .into_iter()
-                .filter_map(|entry| match entry {
-                    MediaEntry::Manga(manga) => Some(manga),
-                    _ => None,
-                })
-                .collect(),
-            listing,
-        ),
-        [Medium::Novel] => HomeComponentValue::NovelScroller(
-            entries
-                .into_iter()
-                .filter_map(|entry| match entry {
-                    MediaEntry::Novel(novel) => Some(novel),
-                    _ => None,
-                })
-                .collect(),
-            listing,
-        ),
-        _ => HomeComponentValue::MediaScroller(entries, listing),
+struct HomeEnrichment {
+    details: HashMap<String, Series>,
+    updates: HashMap<String, Vec<ito_rs::models::shelf::ShelfUpdate>>,
+    taxonomy: Option<Rc<Taxonomy>>,
+}
+
+/// Decorative lookups are sent together and fail independently of their shelves.
+fn enrich_home(
+    pages: &[(&Section, String, home::Loaded)],
+    preferences: &Preferences,
+) -> HomeEnrichment {
+    let mut result = HomeEnrichment {
+        details: HashMap::new(),
+        updates: HashMap::new(),
+        taxonomy: TAXONOMY.with_borrow(Clone::clone),
     };
-    HomeComponent {
-        title: Some(title),
-        subtitle: None,
-        value,
+    let mut requests = Vec::new();
+    let mut jobs = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut update_ids = std::collections::HashSet::new();
+    for (section, _, page) in pages {
+        let featured = section.id == "home_trending";
+        if !featured
+            && !matches!(
+                home::style(section),
+                ito_rs::models::shelf::ShelfStyle::Updates
+            )
+        {
+            continue;
+        }
+        let limit = if featured {
+            home::FEATURED_LIMIT
+        } else {
+            home::UPDATE_LIMIT
+        };
+        for item in page.items.iter().take(limit) {
+            let id = item.entry.key();
+            if !featured {
+                update_ids.insert(id);
+            }
+            if !seen.insert(id) {
+                continue;
+            }
+            jobs.push(id.to_owned());
+            requests.push(get_request(&format!(
+                "{API}/manga/page?id={}",
+                query::encode(id)
+            )));
+        }
     }
+    for (id, response) in jobs.into_iter().zip(Request::send_all(&requests)) {
+        let Ok(response) = response else {
+            continue;
+        };
+        if let Ok(series) = decode::<SeriesResponse>(response.status, &response.body)
+            && series.manga_page.id == id
+        {
+            result.details.insert(id, series.manga_page);
+        }
+    }
+    for (id, series) in &mut result.details {
+        if update_ids.contains(id.as_str()) {
+            result.updates.insert(
+                id.clone(),
+                home::series_updates(series, &preferences.chapters),
+            );
+        }
+    }
+    result
 }
 
 fn listing(listing: &Listing, page: i32) -> Result<MediaPageResult> {
+    if let Some(genre) = home::genre_id(&listing.id) {
+        let preferences = preferences()?;
+        let mediums = query::mediums(&preferences.content, None);
+        if mediums.is_empty() {
+            return Ok(empty_page());
+        }
+        let mut filters = query::catalog_filters(
+            &preferences.content,
+            &mediums,
+            &blocked_tag_ids(&preferences)?,
+        );
+        let taxonomy = taxonomy()?;
+        let genre = query::resolve(&[genre.to_owned()], &taxonomy.genres)
+            .map_err(|_| unknown_filter_name())?;
+        filters.push(query::genre_filter(&genre[0]));
+        return search_page(
+            &query::search_url("", page, filters, Sort::Popularity),
+            page,
+            preferences.content.max_rating,
+        );
+    }
     let section = settings::section(&listing.id)
         .ok_or_else(|| Error::NotFound("Atsumaru has no such list".into()))?;
     let preferences = preferences()?;
     match page_plan(section, &preferences, page)? {
         Some(plan) => load_pages(&preferences, vec![plan])
             .pop()
-            .expect("load_pages returns one page per plan"),
+            .expect("load_pages returns one page per plan")
+            .map(home::Loaded::into_page),
         None => Ok(empty_page()),
     }
 }
@@ -735,7 +851,7 @@ fn update(mut entry: MediaEntry, details: bool, units: bool) -> Result<MediaEntr
         return Err(Error::Unsupported);
     }
     let key = entry.key().to_owned();
-    let series =
+    let mut series =
         get_json::<SeriesResponse>(&format!("{API}/manga/page?id={}", query::encode(&key)))?
             .manga_page;
     let novel = is_novel(series.medium.as_deref());
@@ -746,11 +862,28 @@ fn update(mut entry: MediaEntry, details: bool, units: bool) -> Result<MediaEntr
             "{API}/manga/allChapters?mangaId={}",
             query::encode(&key)
         ))?;
-        let chapters = chapters::select(list.chapters, &series.scanlators, &preferences.chapters)
+        let selected = chapters::select(list.chapters, &series.scanlators, &preferences.chapters);
+        let locked = chapters::select_locked(
+            std::mem::take(&mut series.locked_chapters),
+            &selected,
+            &series.scanlators,
+            &preferences.chapters,
+        );
+        let mut chapters = selected
             .into_iter()
             .filter(|item| (1..=MAX_KEY_BYTES).contains(&item.id.len()))
             .map(|item| chapter(item, &key, &series.scanlators, novel))
             .collect::<Vec<_>>();
+        chapters.extend(
+            locked
+                .into_iter()
+                .filter_map(|item| locked_chapter(item, &series.scanlators, novel)),
+        );
+        chapters.sort_by(|a, b| {
+            b.chapter
+                .partial_cmp(&a.chapter)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         Some((chapters, chapters::catalog(&preferences.chapters)))
     } else {
         None
@@ -843,11 +976,12 @@ impl Details {
         };
         let artists = names(artists);
         let authors = names(authors);
-        let tags: Vec<String> = series.genres.into_iter().map(|genre| genre.name).collect();
+        let tags = detail_tags(&series.genres, &series.tags, series.origin.as_deref());
+        let description = detail_description(series.synopsis, series.other_names, &series.title);
         Details {
             url: links::series_url(&series.id, is_novel(series.medium.as_deref())),
             title: display_title(series.title, series.english_title, &series.id),
-            description: series.synopsis.filter(|text| !text.trim().is_empty()),
+            description,
             cover: series
                 .poster
                 .and_then(|poster| poster.image)
@@ -861,6 +995,54 @@ impl Details {
             rating,
         }
     }
+}
+
+fn detail_tags(
+    genres: &[models::Named],
+    tags: &[models::Tag],
+    origin: Option<&str>,
+) -> Vec<String> {
+    let mut result = Vec::new();
+    if let Some(origin) = origin {
+        result.push(origin.to_owned());
+    }
+    result.extend(genres.iter().map(|genre| genre.name.clone()));
+    for tag in tags
+        .iter()
+        .filter(|tag| !tag.is_spoiler && matches!(tag.weight.as_deref(), Some("Defining" | "Core")))
+    {
+        if !result
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&tag.name))
+        {
+            result.push(tag.name.clone());
+        }
+    }
+    result
+}
+
+fn detail_description(synopsis: Option<String>, names: Vec<String>, title: &str) -> Option<String> {
+    let mut description = synopsis.unwrap_or_default().trim().replace("**", "");
+    let mut alternatives: Vec<String> = Vec::new();
+    for name in names {
+        let name = name.trim();
+        if !name.is_empty()
+            && !name.eq_ignore_ascii_case(title)
+            && !alternatives
+                .iter()
+                .any(|other| other.eq_ignore_ascii_case(name))
+        {
+            alternatives.push(name.to_owned());
+        }
+    }
+    if !alternatives.is_empty() {
+        if !description.is_empty() {
+            description.push_str("\n\n");
+        }
+        description.push_str("Alternative titles: ");
+        description.push_str(&alternatives.join(" · "));
+    }
+    (!description.is_empty()).then_some(description)
 }
 
 fn chapter(item: ChapterItem, series: &str, groups: &[Scanlator], novel: bool) -> Chapter {
@@ -899,6 +1081,45 @@ fn chapter(item: ChapterItem, series: &str, groups: &[Scanlator], novel: bool) -
         lang: Some("en".into()),
         ..Chapter::new(item.id, kind)
     }
+}
+
+fn locked_chapter(
+    item: models::LockedChapter,
+    groups: &[Scanlator],
+    novel: bool,
+) -> Option<Chapter> {
+    let key = chapters::locked_key(&item)?;
+    if key.len() > MAX_KEY_BYTES {
+        return None;
+    }
+    let scanlator = item
+        .scanlation_manga_id
+        .as_deref()
+        .and_then(|id| groups.iter().find(|group| group.id == id))
+        .filter(|group| (1..=MAX_SCANLATOR_NAME_BYTES).contains(&group.name.len()))
+        .map(|group| ito_rs::models::Scanlator::named(group.name.clone()));
+    Some(Chapter {
+        chapter: item
+            .number
+            .filter(|number| number.is_finite() && number.abs() <= MAX_ABS_NUMBER),
+        title: item
+            .title
+            .filter(|title| !title.trim().is_empty() && title.len() <= MAX_TITLE_BYTES),
+        url: item.url.filter(|url| {
+            (url.starts_with("https://") || url.starts_with("http://")) && url.len() <= 4096
+        }),
+        paywalled: Some(true),
+        scanlator,
+        lang: Some("en".into()),
+        ..Chapter::new(
+            key,
+            if novel {
+                ContentKind::Text
+            } else {
+                ContentKind::Images
+            },
+        )
+    })
 }
 
 fn page_entries(read: ReadChapterResponse) -> Result<Vec<Page>> {
@@ -948,6 +1169,11 @@ fn file_numbers(images: &[String]) -> Option<Vec<u64>> {
 }
 
 fn pages(entry: &MediaEntry, chapter: &Chapter) -> Result<Vec<Page>> {
+    if chapter.paywalled == Some(true) || chapters::is_locked_key(&chapter.key) {
+        return Err(Error::NotFound(
+            "This chapter is locked on the original source and cannot be read on Atsumaru.".into(),
+        ));
+    }
     let pairs = [("mangaId", entry.key()), ("chapterId", &chapter.key)];
     let text = matches!(entry, MediaEntry::Novel(_)) || chapter.kind == ContentKind::Text;
     if !text {
@@ -1118,6 +1344,30 @@ impl SourceProvider for Atsumaru {
         controls::option_page(taxonomy()?.as_ref(), request)
     }
 
+    fn get_search_suggestions(
+        query: &str,
+        kind: Option<MediaKind>,
+    ) -> Result<Vec<ito_rs::controls::SearchSuggestion>> {
+        if !matches!(kind, None | Some(MediaKind::Manga | MediaKind::Novel)) {
+            return Err(Error::Unsupported);
+        }
+        if query.trim().chars().count() < 2 {
+            return Ok(Vec::new());
+        }
+        let preferences = preferences()?;
+        let mediums = query::mediums(&preferences.content, kind);
+        if mediums.is_empty() {
+            return Ok(Vec::new());
+        }
+        let filters = query::catalog_filters(
+            &preferences.content,
+            &mediums,
+            &blocked_tag_ids(&preferences)?,
+        );
+        let response: SearchResponse = get_json(&query::suggestion_url(query, &filters))?;
+        Ok(suggestions(response))
+    }
+
     fn get_settings_actions() -> Result<Vec<SettingsAction>> {
         Ok(vec![SettingsAction {
             id: CHECK_FILTERS.into(),
@@ -1168,6 +1418,51 @@ impl SourceProvider for Atsumaru {
 }
 
 ito_rs::export_plugin!(Atsumaru);
+
+/// The site's filter spelling remains unchanged; only display labels are normalized.
+fn display_format(origin: &str) -> &str {
+    match origin {
+        "Manwha" => "Manhwa",
+        _ => origin,
+    }
+}
+
+fn suggestions(response: SearchResponse) -> Vec<ito_rs::controls::SearchSuggestion> {
+    let mut seen = std::collections::HashSet::new();
+    response
+        .hits
+        .into_iter()
+        .filter_map(|hit| {
+            let document = hit.document;
+            let title = display_title(document.title, document.english_title, &document.id);
+            if title.chars().any(char::is_control) {
+                return None;
+            }
+            let title = title.trim();
+            let subtitle = if is_novel(document.medium.as_deref()) {
+                Some("Novel".into())
+            } else {
+                document
+                    .origin
+                    .map(|origin| display_format(&origin).to_owned())
+            };
+            if title.is_empty()
+                || title.len() > 256
+                || subtitle
+                    .as_deref()
+                    .is_some_and(|text| text.chars().any(char::is_control))
+                || !seen.insert(title.to_lowercase())
+            {
+                return None;
+            }
+            Some(ito_rs::controls::SearchSuggestion {
+                query: title.to_owned(),
+                subtitle,
+            })
+        })
+        .take(8)
+        .collect()
+}
 
 #[cfg(test)]
 mod tests {
@@ -1293,6 +1588,7 @@ mod tests {
                 hidden_scanlators: Vec::new(),
                 preferred_scanlators: Vec::new(),
                 alternatives,
+                show_locked: true,
             };
             let chapters: Vec<Chapter> = chapters::select(
                 list.chapters.clone(),
@@ -1341,6 +1637,7 @@ mod tests {
                 hidden_scanlators: Vec::new(),
                 preferred_scanlators: Vec::new(),
                 alternatives,
+                show_locked: true,
             };
             chapters::select(
                 list.chapters.clone(),
@@ -1402,6 +1699,7 @@ mod tests {
             status: Some("Canceled".into()),
             authors: None,
             rating: ContentRating::Safe,
+            extras: home::Extras::default(),
         };
         assert!(
             matches!(listed("Novel").into_entry(), MediaEntry::Novel(novel) if novel.url.as_deref() == Some("https://atsu.moe/novel/s"))
@@ -1560,5 +1858,45 @@ mod tests {
         assert_eq!(converted.chapter, None);
         assert_eq!(converted.date_updated, None);
         ito_rs::catalog::validate_chapters(&[converted]).expect("bounded chapter is valid");
+    }
+    #[test]
+    fn source_metadata_deduplicates_alternative_titles_and_excludes_spoiler_tags() {
+        let tags = serde_json::from_str::<SeriesResponse>(r#"{"mangaPage":{"id":"dTj5","title":"Damn Reincarnation 2","type":"Manwha","synopsis":"**Reincarnated** warrior.","otherNames":["Damn Reincarnation 2","Bireomeogeul Hwansaeng 2","bireomeogeul hwansaeng 2"],"genres":[{"name":"Action"}],"tags":[{"name":"Magic","weight":"Defining","isSpoiler":false},{"name":"Action","weight":"Core","isSpoiler":false},{"name":"Secret","weight":"Core","isSpoiler":true},{"name":"Minor","weight":"Incidental","isSpoiler":false}]}}"#).unwrap();
+        let details = Details::new(tags.manga_page, None, Rating::Safe);
+        assert_eq!(
+            details.description.as_deref(),
+            Some("Reincarnated warrior.\n\nAlternative titles: Bireomeogeul Hwansaeng 2")
+        );
+        assert_eq!(details.tags.unwrap(), ["Manwha", "Action", "Magic"]);
+    }
+
+    #[test]
+    fn title_suggestions_deduplicate_comics_and_novels_and_validate() {
+        let response = serde_json::from_str::<SearchResponse>(r#"{"found":3,"hits":[{"document":{"id":"one","title":"Solo Leveling","type":"Manwha","medium":"Comic"}},{"document":{"id":"two","title":"Solo Leveling","medium":"Novel"}},{"document":{"id":"three","title":"Solo Leveling: Ragnarok","medium":"Novel"}}]}"#).unwrap();
+        let values = suggestions(response);
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[1].subtitle.as_deref(), Some("Novel"));
+        ito_rs::controls::validate_suggestions(&values).unwrap();
+    }
+
+    #[test]
+    fn locked_chapters_validate_without_network_or_fake_upload_date() {
+        let item = serde_json::from_str::<models::LockedChapter>(r#"{"scanlationMangaId":"vortex","title":"Chapter 13","number":13,"url":"https://vortexscans.org/series/talker/chapter-13","unlocksAt":1796457248901}"#).unwrap();
+        let chapter = locked_chapter(item, &[], false).unwrap();
+        assert_eq!(chapter.key, "locked:vortex:13");
+        assert_eq!(chapter.paywalled, Some(true));
+        assert_eq!(chapter.date_updated, None);
+        ito_rs::catalog::validate_chapters(&[chapter]).unwrap();
+    }
+    #[test]
+    fn malformed_suggestions_do_not_discard_valid_results() {
+        let response = serde_json::from_str::<SearchResponse>(
+            r#"{"found":4,"hits":[{"document":{"id":"bad-title","title":"Bad\nTitle"}},{"document":{"id":"bad-subtitle","title":"Same","type":"Bad\tFormat"}},{"document":{"id":"valid","title":"Same","type":"Manwha"}},{"document":{"id":"edge","title":"\nTrailing"}}]}"#,
+        ).unwrap();
+        let values = suggestions(response);
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].query, "Same");
+        assert_eq!(values[0].subtitle.as_deref(), Some("Manhwa"));
+        ito_rs::controls::validate_suggestions(&values).unwrap();
     }
 }

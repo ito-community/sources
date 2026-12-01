@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use ito_rs::models::{CatalogCompleteness, CatalogScope, ChapterCatalog};
 
-use crate::models::{ChapterItem, Scanlator};
+use crate::models::{ChapterItem, LockedChapter, Scanlator};
 use crate::settings::{Alternatives, ChapterPreferences};
 
 /// Applies the chapter preferences and orders the list by descending chapter number.
@@ -45,7 +45,8 @@ pub fn select(
 /// undocumented, and the series page's chapter count does not always match the list it returns.
 pub fn catalog(preferences: &ChapterPreferences) -> ChapterCatalog {
     let every_upload = preferences.alternatives == Alternatives::ShowAll
-        && preferences.hidden_scanlators.is_empty();
+        && preferences.hidden_scanlators.is_empty()
+        && preferences.show_locked;
     ChapterCatalog {
         scope: if every_upload {
             CatalogScope::AllEligible
@@ -56,6 +57,66 @@ pub fn catalog(preferences: &ChapterPreferences) -> ChapterCatalog {
     }
 }
 
+/// The locked chapters to list beside the readable `chapters`, which are already selected.
+/// Chapters the settings hide are dropped, and so are those without a number, which the series
+/// page gives no other identity. When alternative versions are collapsed, a locked copy of a
+/// number that is readable is an alternative too and is dropped. A group lists a number once.
+pub fn select_locked(
+    locked: Vec<LockedChapter>,
+    readable: &[ChapterItem],
+    groups: &[Scanlator],
+    preferences: &ChapterPreferences,
+) -> Vec<LockedChapter> {
+    if !preferences.show_locked {
+        return Vec::new();
+    }
+    let groups = Groups { groups };
+    let readable_numbers: Vec<u64> = readable
+        .iter()
+        .filter_map(|chapter| chapter.number.map(number_key))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    locked
+        .into_iter()
+        .filter(|chapter| {
+            let Some(number) = chapter.number.filter(|number| number.is_finite()) else {
+                return false;
+            };
+            let id = chapter.scanlation_manga_id.as_deref();
+            groups
+                .position_of(id, &preferences.hidden_scanlators)
+                .is_none()
+                && (preferences.alternatives == Alternatives::ShowAll
+                    || !readable_numbers.contains(&number_key(number)))
+                && seen.insert((
+                    if preferences.alternatives == Alternatives::ShowAll {
+                        id.map(str::to_owned)
+                    } else {
+                        None
+                    },
+                    number_key(number),
+                ))
+        })
+        .collect()
+}
+
+/// The key of a locked chapter. The series page gives it no id, so it is named by its group and
+/// number, which keeps it stable across refreshes. Readable chapter ids never start this way.
+pub fn locked_key(chapter: &LockedChapter) -> Option<String> {
+    let number = chapter.number.filter(|number| number.is_finite())?;
+    Some(format!(
+        "{LOCKED_PREFIX}{}:{}",
+        chapter.scanlation_manga_id.as_deref().unwrap_or_default(),
+        number + 0.0
+    ))
+}
+
+/// Whether a chapter key names a locked chapter.
+pub fn is_locked_key(key: &str) -> bool {
+    key.starts_with(LOCKED_PREFIX)
+}
+
+const LOCKED_PREFIX: &str = "locked:";
 struct Groups<'a> {
     groups: &'a [Scanlator],
 }
@@ -68,8 +129,17 @@ impl Groups<'_> {
 
     /// Where the chapter's group appears in a list of group names or ids.
     fn position(&self, chapter: &ChapterItem, names: &[String]) -> Option<usize> {
-        let id = chapter.scanlation_manga_id.as_deref()?;
-        let name = self.get(chapter).map(|group| group.name.as_str());
+        self.position_of(chapter.scanlation_manga_id.as_deref(), names)
+    }
+
+    /// Where the group with this series-scoped id appears in a list of group names or ids.
+    fn position_of(&self, id: Option<&str>, names: &[String]) -> Option<usize> {
+        let id = id?;
+        let name = self
+            .groups
+            .iter()
+            .find(|group| group.id == id)
+            .map(|group| group.name.as_str());
         names.iter().position(|entry| {
             entry == id || name.is_some_and(|name| crate::settings::same_name(name, entry))
         })
@@ -181,6 +251,7 @@ mod tests {
             hidden_scanlators: Vec::new(),
             preferred_scanlators: Vec::new(),
             alternatives,
+            show_locked: true,
         }
     }
 
@@ -359,5 +430,94 @@ mod tests {
             CatalogCompleteness::Partial
         );
         assert_eq!(catalog(&hidden).completeness, CatalogCompleteness::Partial);
+    }
+
+    fn locked(group: &str, number: Option<f64>) -> LockedChapter {
+        LockedChapter {
+            scanlation_manga_id: Some(group.into()),
+            number,
+            title: None,
+            url: Some("https://source.example/chapter".into()),
+        }
+    }
+
+    fn locked_numbers(chapters: &[LockedChapter]) -> Vec<f64> {
+        chapters
+            .iter()
+            .filter_map(|chapter| chapter.number)
+            .collect()
+    }
+
+    #[test]
+    fn locked_chapters_follow_the_show_locked_setting() {
+        let groups = [group("a", "Alpha", 1.0)];
+        let list = vec![locked("a", Some(3.0)), locked("a", Some(2.0))];
+        let mut mode = preferences(Alternatives::ShowAll);
+        assert_eq!(
+            locked_numbers(&select_locked(list.clone(), &[], &groups, &mode)),
+            [3.0, 2.0]
+        );
+        mode.show_locked = false;
+        assert!(select_locked(list, &[], &groups, &mode).is_empty());
+    }
+
+    #[test]
+    fn locked_chapters_need_a_number_and_are_listed_once_per_group() {
+        let groups = [group("a", "Alpha", 1.0), group("b", "Beta", 1.0)];
+        let list = vec![
+            locked("a", Some(5.0)),
+            locked("a", Some(5.0)),
+            locked("b", Some(5.0)),
+            locked("a", None),
+            locked("a", Some(f64::NAN)),
+        ];
+        let kept = select_locked(list, &[], &groups, &preferences(Alternatives::ShowAll));
+        assert_eq!(locked_numbers(&kept), [5.0, 5.0]);
+        let keys: Vec<String> = kept.iter().filter_map(locked_key).collect();
+        assert_eq!(keys, ["locked:a:5", "locked:b:5"]);
+    }
+
+    #[test]
+    fn locked_chapters_respect_hidden_groups() {
+        let groups = [group("a", "Alpha", 1.0), group("b", "Beta", 1.0)];
+        let list = vec![locked("a", Some(5.0)), locked("b", Some(6.0))];
+        let mut mode = preferences(Alternatives::ShowAll);
+        mode.hidden_scanlators = vec!["beta".into()];
+        assert_eq!(
+            locked_numbers(&select_locked(list, &[], &groups, &mode)),
+            [5.0]
+        );
+    }
+
+    #[test]
+    fn collapsing_drops_locked_alternatives_including_readable_copies() {
+        let groups = [group("a", "Alpha", 1.0), group("b", "Beta", 1.0)];
+        let readable = vec![chapter("a2", "a", Some(2.0), 1, 1)];
+        let list = vec![
+            locked("b", Some(2.0)),
+            locked("b", Some(3.0)),
+            locked("a", Some(3.0)),
+        ];
+        let collapsed = select_locked(
+            list.clone(),
+            &readable,
+            &groups,
+            &preferences(Alternatives::HighestVoted),
+        );
+        assert_eq!(locked_numbers(&collapsed), [3.0]);
+        let all = select_locked(
+            list,
+            &readable,
+            &groups,
+            &preferences(Alternatives::ShowAll),
+        );
+        assert_eq!(locked_numbers(&all), [2.0, 3.0, 3.0]);
+    }
+
+    #[test]
+    fn hiding_locked_chapters_narrows_the_catalog() {
+        let mut mode = preferences(Alternatives::ShowAll);
+        mode.show_locked = false;
+        assert_eq!(catalog(&mode).scope, CatalogScope::Visible);
     }
 }

@@ -137,7 +137,8 @@ pub fn form() -> SettingsForm {
                     .controls
                     .push(control.visible_when(target, vec!["true".into()]));
             }
-            settings::EXCLUDE_SCANLATORS
+            settings::SHOW_LOCKED
+            | settings::EXCLUDE_SCANLATORS
             | settings::PREFERRED_SCANLATORS
             | settings::ALTERNATIVES => chapters.controls.push(control),
             id if id.starts_with("home_") => discover.controls.push(control),
@@ -202,7 +203,9 @@ pub fn capabilities(kind: Option<MediaKind>) -> Result<SearchCapabilities> {
         range.unit = Some("chapters".into());
     }
     Ok(SearchCapabilities {
-        flags: SearchCapabilities::BROWSE | SearchCapabilities::FILTERS_WITH_QUERY,
+        flags: SearchCapabilities::BROWSE
+            | SearchCapabilities::FILTERS_WITH_QUERY
+            | SearchCapabilities::SUGGESTIONS,
         sort: Some(Control::select(
             "sort",
             "Sort",
