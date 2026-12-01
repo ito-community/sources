@@ -11,5 +11,6 @@ lto = true
 opt-level = "s"
 
 [dependencies]
-ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "213ccaa26b7d7c3bc68f5399ba12ef8414f187a9" }
+ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "1099ef6f47ee9d1b9eddd73ff3ae408747348e9f" }
 scraper = { version = "0.24", default-features = false }
+serde_json = "1"
