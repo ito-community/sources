@@ -1,0 +1,97 @@
+{
+  "post": {
+    "chapters": [
+      {
+        "id": 35011,
+        "slug": "chapter-17",
+        "number": 17,
+        "title": "",
+        "unlockAt": null,
+        "becameFreeAt": "2026-11-17T20:15:48.288Z",
+        "isPermanentlyLocked": false,
+        "isShortLinkLocked": false,
+        "price": 0,
+        "mangaPostId": 670,
+        "createdAt": "2026-11-12T20:15:48.288Z",
+        "updatedAt": "2026-11-17T20:15:48.288Z",
+        "featuredImage": "",
+        "mangaPost": {
+          "postTitle": "World Extinction War",
+          "slug": "world-extinction-war",
+          "featuredImage": "https://storage.vortexscans.org/upload/series/featured/4/69af3c29-4246-46f9-9724-6d7189ccb5c0.png",
+          "saleActive": false,
+          "salePercentage": 0,
+          "saleEndDate": null
+        },
+        "likesCount": 17,
+        "_count": {
+          "comments": 8
+        },
+        "chapterPurchased": false,
+        "isLocked": false,
+        "isAccessible": true
+      },
+      {
+        "id": 35320,
+        "slug": "chapter-18",
+        "number": 18,
+        "title": "",
+        "unlockAt": null,
+        "becameFreeAt": "2026-11-24T21:31:53.267Z",
+        "isPermanentlyLocked": false,
+        "isShortLinkLocked": false,
+        "price": 0,
+        "mangaPostId": 670,
+        "createdAt": "2026-11-19T21:31:53.267Z",
+        "updatedAt": "2026-11-24T21:31:53.267Z",
+        "featuredImage": "",
+        "mangaPost": {
+          "postTitle": "World Extinction War",
+          "slug": "world-extinction-war",
+          "featuredImage": "https://storage.vortexscans.org/upload/series/featured/4/69af3c29-4246-46f9-9724-6d7189ccb5c0.png",
+          "saleActive": false,
+          "salePercentage": 0,
+          "saleEndDate": null
+        },
+        "likesCount": 14,
+        "_count": {
+          "comments": 16
+        },
+        "chapterPurchased": false,
+        "isLocked": false,
+        "isAccessible": true
+      },
+      {
+        "id": 47144,
+        "slug": "chapter-19",
+        "number": 19,
+        "title": "",
+        "unlockAt": null,
+        "becameFreeAt": "2026-12-01T01:03:02.810Z",
+        "isPermanentlyLocked": false,
+        "isShortLinkLocked": false,
+        "price": 0,
+        "mangaPostId": 670,
+        "createdAt": "2026-11-26T01:03:02.810Z",
+        "updatedAt": "2026-12-01T01:03:02.810Z",
+        "featuredImage": "",
+        "mangaPost": {
+          "postTitle": "World Extinction War",
+          "slug": "world-extinction-war",
+          "featuredImage": "https://storage.vortexscans.org/upload/series/featured/4/69af3c29-4246-46f9-9724-6d7189ccb5c0.png",
+          "saleActive": false,
+          "salePercentage": 0,
+          "saleEndDate": null
+        },
+        "likesCount": 0,
+        "_count": {
+          "comments": 1
+        },
+        "chapterPurchased": false,
+        "isLocked": false,
+        "isAccessible": true
+      }
+    ]
+  },
+  "totalChapterCount": 3
+}

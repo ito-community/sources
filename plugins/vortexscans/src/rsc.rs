@@ -4,9 +4,18 @@ use serde_json::{Map, Value};
 
 /// Returns the first value bound to `name` at a key boundary that parses.
 pub fn field(html: &str, name: &str) -> Result<Value> {
-    objects_with(html, name)
-        .into_iter()
-        .find_map(|mut object| object.remove(name))
+    let marker = format!("{name}:");
+    html.match_indices(&marker)
+        .filter(|&(at, _)| at > 0 && matches!(html.as_bytes()[at - 1], b'{' | b','))
+        .find_map(|(at, _)| {
+            Parser {
+                text: &html[at + marker.len()..],
+                whole: html,
+                depth: 0,
+            }
+            .value()
+            .ok()
+        })
         .ok_or_else(|| Error::Host(format!("Vortex route data is missing {name}")))
 }
 

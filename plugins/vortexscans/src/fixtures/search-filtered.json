@@ -1,0 +1,135 @@
+{
+  "posts": [
+    {
+      "id": 834,
+      "slug": "legend-of-the-reincarnated-demon-god",
+      "postTitle": "Legend of the Reincarnated Demon God",
+      "featuredImage": "https://storage.vortexscans.org/upload/misc/dabc339f-b344-44e0-a378-115d6dd21036.jpg",
+      "seriesType": "MANHWA",
+      "seriesStatus": "ONGOING",
+      "hot": false,
+      "isPinned": false,
+      "saleActive": false,
+      "salePercentage": 0,
+      "saleEndDate": null,
+      "releaseYear": null,
+      "studio": "Daum",
+      "genres": [
+        {
+          "id": 1,
+          "name": "Action",
+          "color": ""
+        },
+        {
+          "id": 2,
+          "name": "Drama",
+          "color": ""
+        },
+        {
+          "id": 8,
+          "name": "Fantasy",
+          "color": ""
+        },
+        {
+          "id": 10,
+          "name": "Seinen",
+          "color": ""
+        },
+        {
+          "id": 11,
+          "name": "Supernatural",
+          "color": ""
+        }
+      ],
+      "chapters": [
+        {
+          "id": 48625,
+          "number": 58,
+          "title": "",
+          "slug": "chapter-58",
+          "createdAt": "2026-11-29T15:46:11.195Z",
+          "isPurchased": false,
+          "hasPurchased": false,
+          "isLocked": false,
+          "isAccessible": true
+        },
+        {
+          "id": 48624,
+          "number": 57,
+          "title": "",
+          "slug": "chapter-57",
+          "createdAt": "2026-11-29T15:45:42.450Z",
+          "isPurchased": false,
+          "hasPurchased": false,
+          "isLocked": false,
+          "isAccessible": true
+        }
+      ],
+      "averageRating": 10
+    },
+    {
+      "id": 753,
+      "slug": "the-heavenly-demon-cant-live-a-normal-life",
+      "postTitle": "The Heavenly Demon Can't Live a Normal Life",
+      "featuredImage": "https://storage.vortexscans.org/upload/misc/a2bbb616-52e6-477b-acdf-50acaa4397ab.jpg",
+      "seriesType": "MANHWA",
+      "seriesStatus": "ONGOING",
+      "hot": false,
+      "isPinned": false,
+      "saleActive": false,
+      "salePercentage": 0,
+      "saleEndDate": null,
+      "releaseYear": null,
+      "studio": "JC Media",
+      "genres": [
+        {
+          "id": 1,
+          "name": "Action",
+          "color": ""
+        },
+        {
+          "id": 2,
+          "name": "Drama",
+          "color": ""
+        },
+        {
+          "id": 3,
+          "name": "Shounen",
+          "color": ""
+        },
+        {
+          "id": 8,
+          "name": "Fantasy",
+          "color": ""
+        }
+      ],
+      "chapters": [
+        {
+          "id": 45959,
+          "number": 217,
+          "title": "",
+          "slug": "chapter-217",
+          "createdAt": "2026-11-23T17:00:09.987Z",
+          "isPurchased": false,
+          "hasPurchased": false,
+          "isLocked": false,
+          "isAccessible": true
+        },
+        {
+          "id": 43397,
+          "number": 181,
+          "title": "",
+          "slug": "chapter-181",
+          "createdAt": "2026-11-22T15:17:42.818Z",
+          "isPurchased": false,
+          "hasPurchased": false,
+          "isLocked": false,
+          "isAccessible": true
+        }
+      ],
+      "averageRating": 8
+    }
+  ],
+  "totalCount": 2,
+  "searchTerm": "demon"
+}
