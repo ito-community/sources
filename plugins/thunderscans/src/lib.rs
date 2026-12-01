@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use ito_rs::models::featured::HomeFeatures;
 use ito_rs::models::manga::{ContentRating, Manga, Status, Viewer};
 use ito_rs::models::{
     Chapter, ContentKind, FilterItem, HomeComponent, HomeComponentValue, HomeLayout, LinkValue,
@@ -156,27 +157,10 @@ mod tests {
                 .is_err()
         );
     }
-
-    #[test]
-    fn editor_pick_section_has_no_all_series_listing() {
-        let html = r#"<div class="bixbox"><div class="releases"><h2>Editor's Pick</h2></div>
-            <div class="listupd"><div class="bsx"><a href="https://en-thunderscans.com/comics/a/" title="A">A</a></div></div></div>
-            <div class="bixbox"><div class="releases"><h2>Latest Comics</h2></div>
-            <div class="listupd"><div class="bsx"><a href="https://en-thunderscans.com/comics/b/" title="B">B</a></div></div></div>"#;
-        let components = home_components(html).expect("synthetic home parses");
-        let listings: Vec<_> = components
-            .iter()
-            .map(|component| match &component.value {
-                HomeComponentValue::MediaScroller(_, listing) => {
-                    listing.as_ref().map(|l| l.id.clone())
-                }
-                _ => panic!("expected a media scroller"),
-            })
-            .collect();
-        assert_eq!(listings, vec![None, Some("latest-comics".to_owned())]);
-    }
 }
+mod genres;
 mod links;
+mod rich;
 
 const ORIGIN: &str = "https://en-thunderscans.com";
 const REFERER: &str = "https://en-thunderscans.com/";
@@ -252,6 +236,9 @@ impl QueryNodes for ElementRef<'_> {
 }
 
 fn card_manga(container: &ElementRef<'_>) -> Result<Option<Manga>> {
+    if !container.query(".novelabel")?.is_empty() {
+        return Ok(None);
+    }
     let Some(anchor) = container.query("a[href*='/comics/']")?.into_iter().next() else {
         return Ok(None);
     };
@@ -291,7 +278,12 @@ fn attr(node: &ElementRef<'_>, name: &str) -> Option<String> {
 }
 
 fn text(node: &ElementRef<'_>) -> Option<String> {
-    let value = node.text().collect::<String>().trim().to_owned();
+    let value = node
+        .text()
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     (!value.is_empty()).then_some(value)
 }
 
@@ -335,38 +327,12 @@ fn card_entries(html: &str) -> Result<Vec<MediaEntry>> {
     let root = document(html);
     let mut entries = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for anchor in root.query(".listupd a[href*='/comics/']")? {
-        let Some(href) = attr(&anchor, "href") else {
-            continue;
-        };
-        let Some(path) = links::series_path(&href) else {
-            continue;
-        };
-        if !seen.insert(path.clone()) {
-            continue;
+    for card in root.query(".listupd .bsx")? {
+        if let Some(item) = card_manga(&card)?
+            && seen.insert(item.key.clone())
+        {
+            entries.push(MediaEntry::Manga(item));
         }
-        let title = attr(&anchor, "title")
-            .or_else(|| text(&anchor))
-            .unwrap_or_default();
-        if title.trim().is_empty() {
-            continue;
-        }
-        let cover = anchor
-            .query("img")?
-            .into_iter()
-            .next()
-            .and_then(|image| attr(&image, "src").or_else(|| attr(&image, "data-src")))
-            .filter(|url| url.starts_with(IMAGE_PREFIX));
-        entries.push(MediaEntry::Manga(manga(
-            path.trim_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or_default()
-                .to_owned(),
-            title,
-            cover,
-            format!("{ORIGIN}{path}"),
-        )));
     }
     Ok(entries)
 }
@@ -376,7 +342,7 @@ fn has_next_page(html: &str) -> Result<bool> {
     Ok(root
         .query("a.next.page-numbers, a[rel='next']")?
         .into_iter()
-        .any(|node| attr(&node, "href").is_some_and(|href| links::canonical_path(&href).is_some())))
+        .any(|node| attr(&node, "href").is_some_and(|href| links::absolute_url(&href).is_some())))
 }
 
 fn page_result(path: &str) -> Result<MediaPageResult> {
@@ -399,10 +365,10 @@ fn parse_catalog_page(html: &str) -> Result<MediaPageResult> {
         .iter()
         .filter_map(text)
         .any(|heading| heading.eq_ignore_ascii_case("not found"));
-    if reports_no_results {
+    if reports_no_results || !root.query(".listupd .novelabel")?.is_empty() {
         return Ok(MediaPageResult {
             entries,
-            has_next_page: false,
+            has_next_page: !reports_no_results && has_next_page(html)?,
         });
     }
     Err(Error::Host(
@@ -437,7 +403,7 @@ fn parse_chapters(root: &impl QueryNodes) -> Result<Vec<Chapter>> {
         let number = number_text
             .parse::<f64>()
             .ok()
-            .filter(|value| value.is_finite() && value.abs() <= 1e9);
+            .filter(|value| value.is_finite() && value.abs() <= ito_rs::catalog::MAX_ABS_NUMBER);
         let Some(anchor) = item.query("a")?.into_iter().next() else {
             continue;
         };
@@ -484,6 +450,12 @@ fn parse_chapters(root: &impl QueryNodes) -> Result<Vec<Chapter>> {
             chapter: number,
             url,
             lang: Some("en".into()),
+            date_updated: item
+                .query(".chapterdate")?
+                .first()
+                .and_then(text)
+                .as_deref()
+                .and_then(rich::date),
             paywalled: Some(locked),
             ..Chapter::new(key, ContentKind::Images)
         });
@@ -506,67 +478,24 @@ fn update(entry: MediaEntry, details: bool, units: bool) -> Result<MediaEntry> {
     let html = request(&path)?;
     let root = document(&html);
     if details {
-        if let Some(title) = root
-            .query("h1.entry-title")?
-            .into_iter()
-            .next()
-            .and_then(|node| text(&node))
-        {
-            item.title = title;
-        }
-        item.cover = root
-            .query(".thumb img.wp-post-image")?
-            .into_iter()
-            .next()
-            .and_then(|node| attr(&node, "src"))
-            .filter(|url| url.starts_with(IMAGE_PREFIX));
-        item.description = root
-            .query(".entry-content-single")?
-            .into_iter()
-            .next()
-            .and_then(|node| text(&node));
-        let info = root
-            .query(".tsinfo")?
-            .into_iter()
-            .next()
-            .and_then(|node| text(&node))
-            .unwrap_or_default();
-        item.status = ["Ongoing", "Completed", "Hiatus", "Canceled", "Cancelled"]
-            .into_iter()
-            .find(|candidate| info.contains(candidate))
-            .map(status)
-            .unwrap_or(Status::Unknown);
-        for field in root.query(".tsinfo .imptdt")? {
-            let Some(label) = field
-                .query("h1")?
-                .into_iter()
-                .next()
-                .and_then(|node| text(&node))
-            else {
-                continue;
-            };
-            let value = field
-                .query("i")?
-                .into_iter()
-                .next()
-                .and_then(|node| text(&node));
-            match label.trim() {
-                "Author" => item.authors = value.map(|name| vec![name]),
-                "Artist" => item.artist = value,
-                _ => {}
-            }
-        }
-        let mut tags = Vec::new();
-        for tag in root.query(".genres-container a[rel='tag']")? {
-            if let Some(name) = text(&tag) {
-                tags.push(name);
-            }
-        }
-        item.tags = (!tags.is_empty()).then_some(tags);
+        rich::details(&mut item, &root)?;
         item.url = Some(format!("{ORIGIN}{path}"));
     }
     if units {
-        item.chapters = Some(parse_chapters(&root)?);
+        let show_locked = rich::show_locked()?;
+        let mut chapters = parse_chapters(&root)?;
+        if !show_locked {
+            chapters.retain(|chapter| chapter.paywalled != Some(true));
+        }
+        item.chapters = Some(chapters);
+        item.catalog = Some(ito_rs::models::ChapterCatalog {
+            scope: ito_rs::models::CatalogScope::Visible,
+            completeness: if show_locked {
+                ito_rs::models::CatalogCompleteness::Unknown
+            } else {
+                ito_rs::models::CatalogCompleteness::Partial
+            },
+        });
     }
     Ok(MediaEntry::Manga(item))
 }
@@ -660,98 +589,44 @@ fn chapter_series_path(html: &str) -> Result<String> {
         .ok_or_else(|| Error::Host("Thunder Scans chapter page has no series link".into()))
 }
 
-fn home_components(html: &str) -> Result<Vec<HomeComponent>> {
-    let root = document(html);
-    let mut components = Vec::new();
-    for section in root.query(".bixbox")? {
-        let Some(title) = section
-            .query(".releases h2")?
-            .into_iter()
-            .next()
-            .and_then(|node| text(&node))
-        else {
-            continue;
-        };
-        if !matches!(
-            title.as_str(),
-            "Popular Today" | "Editor's Pick" | "Latest Comics"
-        ) {
-            continue;
-        }
-        let mut entries = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for card in section.query(".bsx")?.into_iter().take(12) {
-            if let Some(item) = card_manga(&card)?
-                && seen.insert(item.key.clone())
-            {
-                entries.push(MediaEntry::Manga(item));
-            }
-        }
-        if entries.is_empty() {
-            continue;
-        }
-        // Editor's Pick is a curated subset with no all-series listing of its own; only
-        // "Latest Comics" maps to the catalog listing.
-        let listing = (title == "Latest Comics").then(|| Listing {
-            id: "latest-comics".into(),
-            name: title.clone(),
-            kind: 0,
-        });
-        components.push(HomeComponent {
-            title: Some(title),
-            subtitle: None,
-            value: HomeComponentValue::MediaScroller(entries, listing),
-        });
-    }
-    if components.is_empty() {
-        return Err(Error::Host(
-            "Thunder Scans home sections were not found".into(),
-        ));
-    }
-    Ok(components)
-}
-
 impl SourceProvider for ThunderScans {
     const KINDS: &'static [MediaKind] = &[MediaKind::Manga];
 
     fn get_home() -> Result<HomeLayout> {
-        Ok(HomeLayout {
-            components: home_components(&request("/")?)?,
-        })
+        rich::home(HomeFeatures::FEATURED)
+    }
+
+    fn get_home_with(features: HomeFeatures) -> Result<HomeLayout> {
+        rich::home(features)
+    }
+    fn get_settings_form() -> Result<ito_rs::controls::SettingsForm> {
+        Ok(rich::settings())
+    }
+
+    fn get_search_capabilities(
+        _kind: Option<MediaKind>,
+    ) -> Result<ito_rs::controls::SearchCapabilities> {
+        Ok(rich::capabilities())
+    }
+
+    fn get_search_suggestions(
+        query: &str,
+        _kind: Option<MediaKind>,
+    ) -> Result<Vec<ito_rs::controls::SearchSuggestion>> {
+        rich::suggestions(query)
     }
 
     fn get_listing(listing: Listing, page: i32) -> Result<MediaPageResult> {
-        if page < 1 {
-            return Err(Error::Host("Page numbers start at one".into()));
-        }
-        match listing.id.as_str() {
-            "latest-comics" => {
-                let path = if page == 1 {
-                    "/project/".to_owned()
-                } else {
-                    format!("/project/page/{page}/")
-                };
-                page_result(&path)
-            }
-            _ => Err(Error::Unsupported),
-        }
+        page_result(&rich::listing_path(&listing.id, page)?)
     }
 
     fn search(
         query: &str,
         page: i32,
         _kind: Option<MediaKind>,
-        _filters: Vec<FilterItem>,
+        filters: Vec<FilterItem>,
     ) -> Result<MediaPageResult> {
-        if page < 1 {
-            return Err(Error::Host("Page numbers start at one".into()));
-        }
-        let path = if page == 1 {
-            format!("/?s={}", query_encode(query))
-        } else {
-            format!("/page/{page}/?s={}", query_encode(query))
-        };
-        page_result(&path)
+        page_result(&rich::search_path(query, page, &filters)?)
     }
 
     fn get_media_update(entry: MediaEntry, details: bool, units: bool) -> Result<MediaEntry> {
