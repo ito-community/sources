@@ -1,8 +1,8 @@
 {
   "id": "com.kunihir0.flamecomics",
   "name": "FlameComics",
-  "version": "1.1.1",
-  "min_app_version": "1.5.0",
+  "version": "1.2.0",
+  "min_app_version": "1.5.1",
   "url": "https://flamecomics.xyz",
   "sourceUrl": "https://github.com/ito-community/sources",
   "contentRating": 1,
@@ -11,5 +11,5 @@
   "languages": ["en"],
   "type": "manga",
   "author": "kunihir0",
-  "description": "Browse and read comics and novels from Flame Comics, with catalog filters and public image and text chapters."
+  "description": "Browse and read comics and novels from Flame Comics, with a featured home, ranked shelves, recent releases, genre shortcuts and catalog filters."
 }
