@@ -38,6 +38,7 @@ struct Row<'a> {
     /// The site's URL slug for this upload, when non-empty.
     slug: Option<&'a str>,
     title: Option<&'a str>,
+    published_at: Option<f64>,
     locked: bool,
 }
 
@@ -47,6 +48,7 @@ fn read_row(obj: &Value) -> Row<'_> {
         number: obj["number"][1].as_f64().and_then(chapter_number),
         slug: obj["slug"][1].as_str().filter(|slug| !slug.is_empty()),
         title: obj["title"][1].as_str(),
+        published_at: obj["published_at"][1].as_str().and_then(crate::time::parse_iso),
         locked: obj["is_premium"][1].as_bool().unwrap_or_default(),
     }
 }
@@ -137,6 +139,7 @@ pub fn parse_chapter_list(
                 .filter(|title| title.len() <= MAX_TITLE_BYTES)
                 .map(str::to_string),
             chapter: row.number,
+            date_updated: row.published_at,
             url: Some(url),
             lang: Some("en".to_string()),
             paywalled: Some(row.locked),
@@ -149,8 +152,30 @@ pub fn parse_chapter_list(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ito_rs::catalog::validate_chapters;
-    use serde_json::json;
+	use ito_rs::catalog::validate_chapters;
+	use serde_json::json;
+
+	#[test]
+	fn captured_paid_chapters_keep_lock_state_and_absolute_upload_dates() {
+		let props = crate::astro::encoded_props(include_str!("fixtures/chapter_list_locked.html"), "ChapterListReact");
+		let rows = props[0]["chapters"][1].as_array().expect("chapter rows");
+		let all = parse_chapter_list(rows, "absolute-regression", true);
+		assert_eq!(all.len(), 5);
+		assert_eq!(all[0].key, "130");
+		assert_eq!(all[0].paywalled, Some(true));
+		assert!(all[0].date_updated.is_some());
+		assert!(all[0].date_updated > all[1].date_updated);
+		let free = parse_chapter_list(rows, "absolute-regression", false);
+		assert_eq!(free.len(), 4);
+		assert_eq!(free[0].key, "129");
+		validate_chapters(&all).expect("paid chapter list validates");
+		validate_chapters(&free).expect("filtered list validates");
+		let props = crate::astro::encoded_props(include_str!("fixtures/chapter_list_titled.html"), "ChapterListReact");
+		let chapters = parse_chapter_list(props[0]["chapters"][1].as_array().expect("rows"), "overgeared", true);
+		assert_eq!(chapters[0].title.as_deref(), Some("Farewell"));
+		assert_eq!(chapters.last().expect("prologue").chapter, Some(0.0));
+		assert_eq!(chapters.last().expect("prologue").title.as_deref(), Some("Prologue"));
+	}
 
     fn keys(chapters: &[Chapter]) -> Vec<&str> {
         chapters.iter().map(|c| c.key.as_str()).collect()

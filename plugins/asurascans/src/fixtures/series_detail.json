@@ -1,0 +1,79 @@
+{
+ "linked_novel": {
+  "id": 37,
+  "title": "Damn Reincarnation",
+  "slug": "damn-reincarnation",
+  "cover_url": "https://cdn.asurascans.com/asura-images/covers/damn-reincarnation.fa844a.webp",
+  "chapter_count": 372,
+  "status": "ongoing"
+ },
+ "recommended_series": [
+  {
+   "id": 1943,
+   "slug": "return-of-the-mount-hua-sect",
+   "title": "Return of the Mount Hua Sect",
+   "cover_url": "https://cdn.asurascans.com/asura-images/covers/return-of-the-mount-hua-sect.c0cbf9.webp",
+   "type": "manhwa",
+   "status": "ongoing",
+   "chapter_count": 195,
+   "rating": 9.793727636287098,
+   "public_url": "/comics/return-of-the-mount-hua-sect-ce13e3a9",
+   "source_url": "/s/1943"
+  }
+ ],
+ "series": {
+  "id": 1948,
+  "slug": "damn-reincarnation",
+  "title": "Damn Reincarnation",
+  "alt_titles": [
+   "빌어먹을 환생",
+   "Bireomeogeul Hwansaeng",
+   "My Blasted Reincarnated Life"
+  ],
+  "alternative_titles": "빌어먹을 환생 • Bireomeogeul Hwansaeng • My Blasted Reincarnated Life",
+  "description": "<p>Hamel, a warrior who traveled with his colleagues to exterminate the devil. Unfortunately, he died just before the battle with the devil started. \"Yes.\" What the hell? He was reborn as the descendant of his fellow warrior, Vermouth. The descendant from the bloodline of the great Vermouth, Hamel. No, he was now Eugene Lionhart. \"It was already enough with me having the delusion that I was a genius in my past life. But… this… It's… It's incomparable.' From a dying body to a new body, he has the achievement that he did not have in his previous life. And, a reincarnation of an unknown origin, the reality of living together with the demons. Facing a new world where everything is questionable. The journey of the unfinished previous life begins with Eugene's body.</p>",
+  "cover": "https://cdn.asurascans.com/asura-images/covers/damn-reincarnation.d3e33a.webp",
+  "banner": "https://cdn.asurascans.com/asura-images/banners/damn-reincarnation.251aad.webp",
+  "status": "ongoing",
+  "type": "manhwa",
+  "author": "Park Jungyeol/ wooden horse",
+  "artist": "Terapin Studio",
+  "popularity_rank": 2,
+  "bookmark_count": 86526,
+  "rating": 9.61269146608315,
+  "chapter_count": 103,
+  "last_chapter_at": "2026-11-28T13:53:11.827344Z",
+  "offline_available": true,
+  "created_at": "0001-01-01T00:00:00Z",
+  "updated_at": "2026-11-30T16:00:31.02652Z",
+  "public_url": "/comics/damn-reincarnation-ce13e3a9",
+  "source_url": "/s/1948",
+  "genres": [
+   {
+    "id": 1,
+    "name": "Action",
+    "slug": "action"
+   },
+   {
+    "id": 4,
+    "name": "Adventure",
+    "slug": "adventure"
+   },
+   {
+    "id": 16,
+    "name": "Fantasy",
+    "slug": "fantasy"
+   },
+   {
+    "id": 44,
+    "name": "Reincarnation",
+    "slug": "reincarnation"
+   },
+   {
+    "id": 55,
+    "name": "Shounen",
+    "slug": "shounen"
+   }
+  ]
+ }
+}

@@ -1,44 +1,36 @@
 use ito_rs::net::Request;
 
 pub const BASE_URL: &str = "https://asurascans.com";
+pub const API_URL: &str = "https://api.asurascans.com/api";
+
+/// A JSON request to the same API the site's browse and search components use.
+pub fn api_request(path: &str) -> Request {
+	let mut request = Request::get(format!("{API_URL}{path}"));
+	request.header("Accept", "application/json");
+	request
+}
+
+/// Reads a successful API response, without leaking its body into an error.
+pub fn api_get(path: &str) -> ito_rs::Result<Vec<u8>> {
+	let response = api_request(path).send()?;
+	check_response(response.status, &response.body)?;
+	Ok(response.body)
+}
 
 /// Returns the ID of a manga from a URL.
 pub fn get_manga_key(url: &str) -> Option<String> {
-	// Asura Scans appends a random string at the end of each series slug
-	// The random string is not necessary, along with the trailing '-'
-
-	// remove query parameters
-	let path = url.split('?').next().unwrap_or("");
-
-	// find the segment after "series"
-	let manga_segment = path
-		.split('/')
-		.skip_while(|segment| *segment != "comics")
-		.nth(1)?;
-
-	// find the last '-' and keep it in the id
-	let pos = manga_segment.rfind('-')?;
-	Some(manga_segment[..pos].into())
+	let path = url.split(['?', '#']).next()?;
+	let segment = path.split('/').skip_while(|segment| *segment != "comics").nth(1)?;
+	if segment.is_empty() { return None; }
+	// Both the canonical URL with an eight-hex suffix and the redirecting bare slug are live.
+	// Only remove the actual suffix, never the last word of a bare hyphenated series slug.
+	let key = match segment.rsplit_once('-') {
+		Some((slug, suffix)) if suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) => slug,
+		_ => segment,
+	};
+	(!key.is_empty()).then(|| key.to_owned())
 }
 
-/// Returns the ID of a chapter from a URL.
-pub fn get_chapter_key(url: &str) -> Option<String> {
-	// remove query parameters
-	let path = url.split('?').next().unwrap_or("");
-
-	// find the segment after "chapter"
-	let chapter_segment = path
-		.split('/')
-		.skip_while(|segment| *segment != "chapter")
-		.nth(1)?;
-
-	// extract only the numeric (and '.') prefix
-	let end_pos = chapter_segment
-		.find(|c: char| !c.is_numeric() && c != '.')
-		.unwrap_or(chapter_segment.len());
-
-	Some(chapter_segment[..end_pos].into())
-}
 
 /// Returns full URL of a manga from a manga ID.
 pub fn get_manga_url(manga_id: &str) -> String {
@@ -102,6 +94,14 @@ pub fn check_response(status: i32, body: &[u8]) -> ito_rs::Result<()> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn both_observed_url_forms_preserve_the_series_identity() {
+		assert_eq!(get_manga_key("https://asurascans.com/comics/overgeared"), Some("overgeared".into()));
+		assert_eq!(get_manga_key("https://asurascans.com/comics/damn-reincarnation"), Some("damn-reincarnation".into()));
+		assert_eq!(get_manga_key("https://asurascans.com/comics/damn-reincarnation-ce13e3a9/chapter/102?q=1#reader"), Some("damn-reincarnation".into()));
+		assert_eq!(get_manga_key("https://asurascans.com/comics/"), None);
+	}
 
 	#[test]
 	fn verification_pages_are_reported_as_needing_the_site() {
