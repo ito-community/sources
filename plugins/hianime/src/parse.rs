@@ -58,22 +58,14 @@ pub fn cards(html: &str) -> Vec<Anime> {
     anime
 }
 
-fn card_anime(card: &str) -> Option<Anime> {
+pub(crate) fn card_anime(card: &str) -> Option<Anime> {
     let name = markup::next_element(card, "h3", |tag| tag.has_class("hk-tile__name"))?;
     let link = markup::next_element(name.inner, "a", |_| true)?;
     let key = site_path(&link.tag.attr("href")?)?;
     if !is_details_path(&key) {
         return None;
     }
-    let title = markup::next_element(name.inner, "span", |tag| tag.has_class("hk-dual"))
-        .and_then(|span| span.tag.attr("data-en"))
-        .and_then(non_empty)
-        .or_else(|| {
-            link.tag
-                .attr("title")
-                .and_then(|title| non_empty(strip_meta(&title)))
-        })
-        .or_else(|| non_empty(markup::text(link.inner)))?;
+    let title = card_title(name.inner)?;
     let cover = markup::next_element(card, "img", |tag| {
         tag.attr("src")
             .is_some_and(|src| src.contains("/images/poster/"))
@@ -82,6 +74,19 @@ fn card_anime(card: &str) -> Option<Anime> {
     .and_then(|image| image.tag.attr("src"))
     .map(|src| absolute_url(&src));
     Some(anime(key, title, cover))
+}
+
+pub(crate) fn card_title(html: &str) -> Option<String> {
+    let link = markup::next_element(html, "a", |_| true)?;
+    markup::next_element(html, "span", |tag| tag.has_class("hk-dual"))
+        .and_then(|span| span.tag.attr("data-en"))
+        .and_then(non_empty)
+        .or_else(|| {
+            link.tag
+                .attr("title")
+                .and_then(|title| non_empty(strip_meta(&title)))
+        })
+        .or_else(|| non_empty(markup::text(link.inner)))
 }
 
 /// Returns true when a listing or search page links to a next page.

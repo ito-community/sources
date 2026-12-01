@@ -11,8 +11,9 @@
 use ito_rs::{
     Error, export_anime_plugin,
     models::{
-        FilterItem, HomeComponent, HomeComponentValue, HomeLayout, LinkValue, Listing,
+        FilterItem, HomeLayout, LinkValue, Listing,
         anime::{Anime, Episode, PageResult, Video},
+        featured::HomeFeatures,
     },
     net::NetResponse,
     provider::AnimeProvider,
@@ -20,10 +21,13 @@ use ito_rs::{
 
 #[cfg(test)]
 mod fake;
+mod home;
 mod http;
 mod markup;
 mod megaplay;
 mod parse;
+mod search;
+mod settings;
 
 use http::{Failure, GetRequest, HostNet, Transport, Upstream};
 use megaplay::{CaptionCache, Lang, Stream, resolve_captions, sources_url};
@@ -32,9 +36,6 @@ pub struct HiAnimeProvider;
 
 const BASE_URL: &str = "https://hianime.ms";
 const SITE_REFERER: &str = "https://hianime.ms/";
-
-/// Listing paths served as `/{path}?page=N`. The listing id is the path itself.
-const LISTING_PATHS: [&str; 3] = ["most-popular", "top-airing", "updates"];
 
 /// Fetches a site page and returns its body as text.
 fn fetch_html<N: Transport>(net: &N, url: &str) -> Result<String, Failure> {
@@ -58,11 +59,14 @@ fn listing_page(html: &str) -> ito_rs::Result<PageResult> {
 }
 
 /// Builds a search page from its cards. Zero cards is an empty page only when the page shows the
-/// empty-search state (`hk-empty`) or reports zero results with an "N found" heading. Any other
-/// empty page is an error.
+/// empty-search state (`hk-empty`), reports zero results with an "N found" heading, or shows the
+/// browse count `0 titles`. Any other empty page is an error.
 fn search_page(html: &str) -> ito_rs::Result<PageResult> {
     let entries = parse::cards(html);
-    let empty_state = parse::has_empty_state(html) || parse::result_count(html) == Some(0);
+    let empty_browse = markup::next_element(html, "span", |t| t.has_class("hk-count"))
+        .is_some_and(|count| markup::text(count.inner) == "0 titles");
+    let empty_state =
+        parse::has_empty_state(html) || parse::result_count(html) == Some(0) || empty_browse;
     if entries.is_empty() && !empty_state {
         return Err(Error::Html(
             "HiAnime search page has no result cards".to_string(),
@@ -80,48 +84,42 @@ fn search_page(html: &str) -> ito_rs::Result<PageResult> {
     })
 }
 
-/// Builds one home row from the first page of a listing.
-fn listing_row<N: Transport>(net: &N, path: &str, title: &str) -> Result<HomeComponent, Failure> {
-    let html = fetch_html(net, &format!("{BASE_URL}/{path}?page=1"))?;
-    let page = listing_page(&html)?;
-    Ok(HomeComponent {
-        title: Some(title.to_string()),
-        subtitle: None,
-        value: HomeComponentValue::AnimeScroller(
-            page.entries,
-            Some(Listing {
-                id: path.to_string(),
-                name: title.to_string(),
-                kind: 0,
-            }),
-        ),
-    })
-}
-
-/// Builds the home layout.
-///
-/// Most Popular is the row every HiAnime home page carries, so when it cannot be read the whole
-/// home fails, and the layout always has at least that row. Top Airing and New Episodes are
-/// extras: a failure there is logged and the row is skipped. A block still fails the call.
-fn home<N: Transport>(net: &N) -> Result<HomeLayout, Failure> {
-    let mut components = vec![listing_row(net, "most-popular", "Most Popular")?];
-    for (path, title) in [("top-airing", "Top Airing"), ("updates", "New Episodes")] {
-        match listing_row(net, path, title) {
-            Ok(row) => components.push(row),
-            Err(blocked @ Failure::Blocked { .. }) => return Err(blocked),
-            Err(Failure::Other(_)) => {
-                http::note(&format!("HiAnime: {title} row skipped"));
-            }
+/// Browse returns HTTP 404 for a filtered query with no matching titles, and for a later page
+/// past the last one. An unfiltered first page that returns 404 means the route moved, so it
+/// is an error rather than an empty result.
+fn browse_results<N: Transport>(
+    net: &N,
+    page: i32,
+    filters: &[FilterItem],
+) -> Result<PageResult, Failure> {
+    let url = search::browse_url(page, filters);
+    let unfiltered = url == search::browse_url(page, &[]);
+    let response = http::send(net, &url, &[])?;
+    let status = response.status;
+    match http::check(Upstream::Site, response) {
+        Err(Failure::Other(_)) if status == 404 && (!unfiltered || page > 1) => Ok(PageResult {
+            entries: Vec::new(),
+            has_next_page: false,
+        }),
+        result => {
+            let response = result?;
+            Ok(search_page(&String::from_utf8_lossy(&response.body))?)
         }
     }
-    Ok(HomeLayout { components })
+}
+
+/// Builds the site's current home without replacing failed pages with empty shelves.
+fn home<N: Transport>(net: &N, features: HomeFeatures) -> Result<HomeLayout, Failure> {
+    let html = fetch_html(net, &format!("{BASE_URL}/home"))?;
+    let mut layout = home::build(&html)?;
+    if features.contains(HomeFeatures::SHELVES) {
+        home::enrich(net, &mut layout);
+    }
+    Ok(layout)
 }
 
 fn anime_list<N: Transport>(net: &N, listing: &Listing, page: i32) -> Result<PageResult, Failure> {
-    let path = LISTING_PATHS
-        .into_iter()
-        .find(|path| *path == listing.id)
-        .ok_or(Error::Unsupported)?;
+    let path = home::listing_path(&listing.id).ok_or(Error::Unsupported)?;
     let html = fetch_html(net, &format!("{BASE_URL}/{path}?page={page}"))?;
     Ok(listing_page(&html)?)
 }
@@ -258,7 +256,8 @@ fn sources_wave<N: Transport>(net: &N, lanes: Vec<Lane>) -> Vec<Lane> {
 
 /// Reads a getSources answer into the stream it describes.
 fn captions_stage(lang: Lang, answer: Result<NetResponse, Failure>) -> Stage {
-    let stream = answer.and_then(|sources| Stream::from_sources(&sources.body).map_err(Failure::from));
+    let stream =
+        answer.and_then(|sources| Stream::from_sources(&sources.body).map_err(Failure::from));
     match stream {
         Ok(stream) => Stage::Captions {
             stream,
@@ -356,7 +355,10 @@ fn language_videos<N: Transport>(
             // One language failing does not hide the other, and the call succeeds with what
             // loaded. Only a call where neither language loads fails, in `video_list`. The log
             // line names the language and never the URL or the error.
-            _ => http::note(&format!("HiAnime: {} stream unavailable", lane.lang.label())),
+            _ => http::note(&format!(
+                "HiAnime: {} stream unavailable",
+                lane.lang.label()
+            )),
         }
     }
     Ok(videos)
@@ -385,7 +387,15 @@ fn video_list<N: Transport>(net: &N, episode: &Episode) -> Result<Vec<Video>, Fa
 
 impl AnimeProvider for HiAnimeProvider {
     fn get_home() -> ito_rs::Result<HomeLayout> {
-        home(&HostNet).map_err(Error::from)
+        Self::get_home_with(HomeFeatures::from_bits_retain(0))
+    }
+
+    fn get_home_with(features: HomeFeatures) -> ito_rs::Result<HomeLayout> {
+        home(&HostNet, features).map_err(Error::from)
+    }
+
+    fn get_settings_form() -> ito_rs::Result<ito_rs::controls::SettingsForm> {
+        Ok(settings::form())
     }
 
     fn get_anime_list(listing: Listing, page: i32) -> ito_rs::Result<PageResult> {
@@ -395,9 +405,17 @@ impl AnimeProvider for HiAnimeProvider {
     fn get_search_anime_list(
         query: &str,
         page: i32,
-        _filters: Vec<FilterItem>,
+        filters: Vec<FilterItem>,
     ) -> ito_rs::Result<PageResult> {
-        search_results(&HostNet, query, page).map_err(Error::from)
+        if !query.trim().is_empty() {
+            return search_results(&HostNet, query, page).map_err(Error::from);
+        }
+        browse_results(&HostNet, page, &filters).map_err(Error::from)
+    }
+
+    fn get_search_capabilities() -> ito_rs::Result<ito_rs::controls::SearchCapabilities> {
+        let html = fetch_html(&HostNet, &format!("{BASE_URL}/browse")).map_err(Error::from)?;
+        search::capabilities(&html)
     }
 
     fn get_anime_update(
@@ -409,7 +427,9 @@ impl AnimeProvider for HiAnimeProvider {
     }
 
     fn get_video_list(_anime: Anime, episode: Episode) -> ito_rs::Result<Vec<Video>> {
-        video_list(&HostNet, &episode).map_err(Error::from)
+        let mut videos = video_list(&HostNet, &episode).map_err(Error::from)?;
+        settings::arrange(&mut videos)?;
+        Ok(videos)
     }
 
     fn handle_url(url: &str) -> ito_rs::Result<LinkValue> {
@@ -454,12 +474,6 @@ mod tests {
             lang: None,
             paywalled: None,
         }
-    }
-
-    fn card_page(slug: &str) -> String {
-        format!(
-            r#"<main><article class="hk-tile"><h3 class="hk-tile__name"><a href="/details/{slug}" title="{slug} (TV, 2020)">x</a></h3></article></main>"#
-        )
     }
 
     fn watch_page() -> String {
@@ -630,58 +644,84 @@ mod tests {
     }
 
     #[test]
-    fn home_fails_when_most_popular_has_no_cards() {
+    fn browse_zero_count_is_an_empty_page_not_missing_markup() {
+        // Synthetic zero-count regression using the observed browse count element.
+        let page = search_page(r#"<span class="hk-count">0 titles</span>"#).expect("empty browse");
+        assert!(page.entries.is_empty());
+        assert!(!page.has_next_page);
+        assert!(search_page(r#"<span class="hk-count">1 titles</span>"#).is_err());
+    }
+
+    #[test]
+    fn browse_404_is_empty_only_when_filtered_or_past_the_first_page() {
+        let url = search::browse_url(2, &[]);
+        // Synthetic response: a browse page past the last one returns page-not-found.
+        let net = Canned::new().on(&url, 404, "<html><title>Page not found</title></html>");
+        let page = browse_results(&net, 2, &[]).expect("empty later browse");
+        assert!(page.entries.is_empty());
+        assert!(!page.has_next_page);
+
+        // An unfiltered first page that is not found means the route moved, so it is an error.
+        let first = search::browse_url(1, &[]);
+        let net = Canned::new().on(&first, 404, "<html><title>Page not found</title></html>");
+        assert!(browse_results(&net, 1, &[]).is_err());
+
+        // A filtered first page with no matches is an empty page.
+        let filters = [FilterItem {
+            type_name: "select".into(),
+            name: "type".into(),
+            value: ito_rs::models::FilterValue::String("OVA".into()),
+        }];
+        let filtered = search::browse_url(1, &filters);
+        let net = Canned::new().on(&filtered, 404, "<html><title>Page not found</title></html>");
+        let page = browse_results(&net, 1, &filters).expect("empty filtered browse");
+        assert!(page.entries.is_empty());
         let net = Canned::new().on(
-            &format!("{BASE_URL}/most-popular?page=1"),
-            200,
-            "<main></main>",
+            &filtered,
+            404,
+            "<html><title>Just a moment...</title></html>",
         );
-        let Err(failure) = home(&net) else {
-            panic!("expected a failed home");
-        };
-        assert!(matches!(failure, Failure::Other(Error::Html(_))));
+        assert!(browse_results(&net, 1, &filters).is_err());
+
+        for status in [403, 429, 500] {
+            let net = Canned::new().on(&url, status, "");
+            assert!(browse_results(&net, 2, &[]).is_err());
+        }
+        assert!(browse_results(&Canned::new(), 2, &[]).is_err());
     }
 
     #[test]
-    fn home_skips_an_extra_row_that_fails_and_keeps_the_others() {
-        let net = Canned::new()
-            .on(
-                &format!("{BASE_URL}/most-popular?page=1"),
+    fn home_only_enriches_for_shelf_hosts() {
+        for (features, requests) in [
+            (HomeFeatures::from_bits_retain(0), 1),
+            (HomeFeatures::SHELVES, 9),
+        ] {
+            let net = Canned::new().on(
+                &format!("{BASE_URL}/home"),
                 200,
-                card_page("most-one"),
-            )
-            .on(
-                &format!("{BASE_URL}/updates?page=1"),
-                200,
-                card_page("updated-one"),
+                include_str!("../tests/fixtures/updates.html"),
             );
-        let layout = home(&net).expect("home");
-        let titles: Vec<&str> = layout
-            .components
-            .iter()
-            .filter_map(|component| component.title.as_deref())
-            .collect();
-        assert_eq!(titles, ["Most Popular", "New Episodes"]);
+            let layout = home(&net, features).expect("home");
+            ito_rs::catalog::validate_home(&layout).expect("valid home");
+            assert_eq!(net.requests().len(), requests);
+        }
     }
 
     #[test]
-    fn a_block_in_an_extra_row_fails_the_home() {
-        let net = Canned::new()
-            .on(
-                &format!("{BASE_URL}/most-popular?page=1"),
-                200,
-                card_page("most-one"),
-            )
-            .on(&format!("{BASE_URL}/top-airing?page=1"), 403, "");
-        let Err(failure) = home(&net) else {
-            panic!("expected a block");
-        };
+    fn home_rejects_empty_markup() {
+        let net = Canned::new().on(&format!("{BASE_URL}/home"), 200, "<main></main>");
         assert!(matches!(
-            failure,
-            Failure::Blocked {
-                upstream: Upstream::Site,
-                status: 403
-            }
+            home(&net, HomeFeatures::from_bits_retain(0)),
+            Err(Failure::Other(Error::Html(_)))
+        ));
+    }
+
+    #[test]
+    fn home_preserves_block_errors() {
+        let net = Canned::new().on(&format!("{BASE_URL}/home"), 403, "");
+        assert!(matches!(
+            home(&net, HomeFeatures::from_bits_retain(0)),
+            Err(Failure::Blocked { status: 403, .. })
         ));
     }
 

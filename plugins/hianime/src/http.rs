@@ -121,6 +121,19 @@ impl Transport for HostNet {
     }
 }
 
+/// GETs `url` with [`USER_AGENT`] and `headers` and returns the response whatever its status.
+/// Use it when the status itself decides the outcome, then classify the response with [`check`].
+pub fn send<N: Transport>(
+    net: &N,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> ito_rs::Result<NetResponse> {
+    let mut all: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + 1);
+    all.push(("User-Agent", USER_AGENT));
+    all.extend_from_slice(headers);
+    net.send(url, &all)
+}
+
 /// GETs `url` with [`USER_AGENT`] and `headers`, and returns the response only when it is a
 /// success that is not a block.
 pub fn get<N: Transport>(
@@ -129,10 +142,7 @@ pub fn get<N: Transport>(
     url: &str,
     headers: &[(&str, &str)],
 ) -> Result<NetResponse, Failure> {
-    let mut all: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + 1);
-    all.push(("User-Agent", USER_AGENT));
-    all.extend_from_slice(headers);
-    let response = net.send(url, &all)?;
+    let response = send(net, url, headers)?;
     check(upstream, response)
 }
 
