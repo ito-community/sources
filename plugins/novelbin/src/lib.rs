@@ -1,9 +1,14 @@
 //! NovelBin's public novel catalog, chapter index, and text reader.
 
+mod home;
+mod search;
+
+use ito_rs::controls::SearchCapabilities;
+use ito_rs::models::featured::HomeFeatures;
 use ito_rs::models::novel::{ContentRating, Novel, Status};
 use ito_rs::models::{
-    Chapter, ContentKind, FilterItem, HomeComponent, HomeComponentValue, HomeLayout, Link,
-    LinkValue, Listing, MediaEntry, MediaKind, MediaPageResult, Page, PageContent,
+    CatalogCompleteness, CatalogScope, Chapter, ChapterCatalog, ContentKind, FilterItem,
+    HomeLayout, LinkValue, Listing, MediaEntry, MediaKind, MediaPageResult, Page, PageContent,
     PluginImageRequest,
 };
 use ito_rs::net::Request;
@@ -52,23 +57,41 @@ fn is_challenge(body: &[u8]) -> bool {
 }
 
 /// The site's own catalog requests are cross-origin fetches, so the CDN expects their Origin.
+fn catalog_request(path: &str) -> Request {
+    let mut request = Request::get(format!("{CDN}/{path}"));
+    request.header("Referer", &format!("{SITE}/"));
+    request.header("Origin", SITE);
+    request
+}
+
 fn get_json(path: &str) -> Result<Value> {
-    let url = format!("{CDN}/{path}");
-    let response = Request::get(&url)
-        .header("Referer", &format!("{SITE}/"))
-        .header("Origin", SITE)
-        .send()?;
+    let response = catalog_request(path).send()?;
     decode_json(response.status, &response.body)
 }
 
 fn get_list(path: &str) -> Result<Value> {
-    match get_json(path) {
-        Ok(value) => Ok(value),
+    with_legacy_list(path, get_json(path))
+}
+
+/// The site's own pages fall back from the `web_` list files to the plain ones when a `web_` file
+/// is missing.
+fn with_legacy_list(path: &str, result: Result<Value>) -> Result<Value> {
+    match result {
         Err(Error::NotFound(_)) if path.starts_with("lists/web_") => {
             get_json(&path.replacen("lists/web_", "lists/", 1))
         }
-        Err(error) => Err(error),
+        other => other,
     }
+}
+
+/// Fetches several catalog files at once, in the order of `paths`. Requests go out together, so
+/// each group of four costs one round trip, and a failed file never hides the others.
+fn get_json_all(paths: &[String]) -> Vec<Result<Value>> {
+    let requests: Vec<Request> = paths.iter().map(|path| catalog_request(path)).collect();
+    Request::send_all(&requests)
+        .into_iter()
+        .map(|response| response.and_then(|response| decode_json(response.status, &response.body)))
+        .collect()
 }
 
 fn safe_segment(value: &str) -> Option<&str> {
@@ -172,12 +195,35 @@ fn image_origin(url: &str) -> Option<&'static str> {
     }
 }
 
+/// Genre names as the site writes them.
+fn genre_names(value: &Value) -> impl Iterator<Item = &str> {
+    value
+        .get("genres")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
+fn tags(value: &Value) -> Option<Vec<String>> {
+    let tags: Vec<String> = genre_names(value).map(str::to_owned).collect();
+    (!tags.is_empty()).then_some(tags)
+}
+
+/// Adult flags and genre labels; list-only cards lack genres and remain unrated.
 fn content_rating(value: &Value) -> ContentRating {
-    let adult = ["adult", "is_adult", "nsfw", "18_plus"]
+    let flagged = ["adult", "is_adult", "nsfw", "18_plus"]
         .iter()
         .any(|key| value.get(*key).and_then(Value::as_bool) == Some(true));
-    if adult {
+    let has_tag = |tag: &str| genre_names(value).any(|name| name.eq_ignore_ascii_case(tag));
+    if flagged
+        || ["adult", "bdsm", "smut", "erotica", "hentai", "r18"]
+            .iter()
+            .any(|tag| has_tag(tag))
+    {
         ContentRating::Nsfw
+    } else if has_tag("mature") || has_tag("ecchi") || has_tag("sexy") {
+        ContentRating::Suggestive
     } else {
         ContentRating::Safe
     }
@@ -197,17 +243,6 @@ fn novel_from(value: &Value, slug: &str) -> Novel {
     let title = string(value, "title").unwrap_or_else(|| slug.replace('-', " "));
     let author = string(value, "author").filter(|author| !author.trim().is_empty());
     let authors = author.map(|author| vec![author]);
-    let tags = value
-        .get("genres")
-        .and_then(Value::as_array)
-        .map(|genres| {
-            genres
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .filter(|genres| !genres.is_empty());
     let rating = content_rating(value);
     Novel {
         key: slug.to_owned(),
@@ -216,20 +251,26 @@ fn novel_from(value: &Value, slug: &str) -> Novel {
         artist: None,
         description: string(value, "description")
             .and_then(|description| clean_description(&description)),
-        tags,
+        tags: tags(value),
         cover: image_url(string(value, "cover").or_else(|| string(value, "image"))),
         url: Some(format!("{SITE}/novel/{slug}")),
         status: status(string(value, "status").as_deref()),
-        content_rating: rating.clone(),
         nsfw: i32::from(matches!(rating, ContentRating::Nsfw)),
+        content_rating: rating,
         chapters: None,
         catalog: None,
     }
 }
-fn entry_from_item(item: &Value) -> Result<MediaEntry> {
-    let slug = string(item, "slug").ok_or_else(host_error)?;
+
+/// The novel a catalog row describes; its slug must be a usable catalog key.
+fn novel_from_row(row: &Value) -> Result<Novel> {
+    let slug = string(row, "slug").ok_or_else(host_error)?;
     let slug = catalog_key(&slug).ok_or_else(host_error)?;
-    Ok(MediaEntry::Novel(novel_from(item, &slug)))
+    Ok(novel_from(row, &slug))
+}
+
+fn entry_from_item(item: &Value) -> Result<MediaEntry> {
+    novel_from_row(item).map(MediaEntry::Novel)
 }
 
 /// How a catalog response is paged; decided by the listing path, never by the JSON shape.
@@ -298,29 +339,11 @@ fn has_catalog_slug(row: &Value) -> bool {
         .is_some()
 }
 
-/// Matches the search index by title, alternative titles and slug, ignoring case.
-fn search_page(data: &Value, query: &str, page: i32) -> Result<MediaPageResult> {
-    let items = array(data).ok_or_else(host_error)?;
-    require_usable_rows(items)?;
-    let query = query.trim().to_lowercase();
-    index_page(
-        items.iter().filter(|item| {
-            query.is_empty()
-                || ["title", "alternative_titles", "slug"]
-                    .iter()
-                    .filter_map(|key| string(item, key))
-                    .any(|field| field.to_lowercase().contains(&query))
-        }),
-        page,
-    )
-}
-
 fn listing_path(listing: &Listing, page: i32) -> Result<(String, Paging)> {
     let page = page.max(1);
     match listing.id.as_str() {
         "popular" => Ok(("lists/web_popular.json".into(), Paging::Local)),
         "latest" => Ok((format!("lists/web_latest_{page}.json"), Paging::Remote)),
-        "search" => Ok(("lists/web_search.json".into(), Paging::Local)),
         id if id.starts_with("genre:") => {
             let slug = id.strip_prefix("genre:").unwrap_or_default();
             safe_segment(slug)
@@ -370,36 +393,67 @@ fn clean_description(raw: &str) -> Option<String> {
     (!paragraphs.is_empty()).then(|| paragraphs.join("\n\n"))
 }
 
-fn chapters_for(slug: &str, novel_id: &str) -> Result<Vec<Chapter>> {
-    let novel_id = catalog_key(novel_id).ok_or_else(host_error)?;
-    let data = get_json(&format!("chapters/{novel_id}.json"))?;
-    let items = data.as_array().ok_or_else(host_error)?;
-    parse_chapters(slug, &novel_id, items)
-}
-
+/// Reads the chapter rows into chapters. The row id is the reader's chapter number and does not
+/// shift when chapters are inserted. The reading order is `tocIndex` when every row carries it,
+/// otherwise `index` when every row carries it, otherwise the file's own order.
 fn parse_chapters(slug: &str, novel_id: &str, items: &[Value]) -> Result<Vec<Chapter>> {
+    let order_key = ["tocIndex", "index"].into_iter().find(|key| {
+        items
+            .iter()
+            .all(|item| item.get(*key).and_then(Value::as_i64).is_some())
+    });
     items
         .iter()
-        .map(|item| {
-            // The row id is the reader's chapter number and does not shift when chapters are inserted.
+        .enumerate()
+        .map(|(position, item)| {
             let id = item
                 .get("id")
                 .and_then(Value::as_u64)
                 .ok_or_else(host_error)?;
             let title = string(item, "title");
             let number = title.as_deref().and_then(chapter_number);
+            let order = order_key
+                .and_then(|key| item.get(key).and_then(Value::as_i64))
+                .or_else(|| i64::try_from(position).ok());
             Ok(Chapter {
                 title,
                 chapter: number,
                 url: Some(format!("{SITE}/read/{slug}/chapter-{}", id + 1)),
                 lang: Some("en".into()),
+                reading_order: order,
                 ..Chapter::new(format!("{novel_id}:{id}"), ContentKind::Text)
             })
         })
         .collect()
 }
 
-fn chapter_number(title: &str) -> Option<f64> {
+/// The chapter rows of a novel: the numeric-id file the site reads, or the slug file when the id
+/// file did not load.
+fn chapter_list(by_id: Result<Value>, by_slug: Result<Value>) -> Result<Value> {
+    match (by_id, by_slug) {
+        (Ok(rows), _) if rows.is_array() => Ok(rows),
+        (_, Ok(rows)) if rows.is_array() => Ok(rows),
+        (Err(error), _) => Err(error),
+        _ => Err(host_error()),
+    }
+}
+
+/// The site lists every chapter of a novel in one file and states how many it has.
+fn chapter_catalog(declared: Option<u64>, listed: usize) -> ChapterCatalog {
+    let listed = listed as u64;
+    let completeness = match declared {
+        Some(total) if total == listed => CatalogCompleteness::Complete,
+        Some(total) if total > listed => CatalogCompleteness::Partial,
+        _ => CatalogCompleteness::Unknown,
+    };
+    ChapterCatalog {
+        scope: CatalogScope::Visible,
+        completeness,
+    }
+}
+
+/// Splits `Chapter 12: Title` into the chapter number and the title that follows it.
+fn split_chapter_title(title: &str) -> Option<(f64, &str)> {
     let title = title.trim();
     let word = title.get(..7)?;
     if !word.eq_ignore_ascii_case("chapter") {
@@ -411,10 +465,21 @@ fn chapter_number(title: &str) -> Option<f64> {
     if normalized.len() == rest.len() {
         return None;
     }
-    let number = normalized
-        .split(|character: char| !character.is_ascii_digit() && character != '.')
-        .next()?;
-    number.parse().ok()
+    let end = normalized
+        .find(|character: char| !character.is_ascii_digit() && character != '.')
+        .unwrap_or(normalized.len());
+    let number = normalized[..end].trim_end_matches('.').parse().ok()?;
+    let name = normalized[end..]
+        .trim_start_matches(|character: char| {
+            character.is_whitespace()
+                || matches!(character, ':' | '.' | '-' | '\u{2013}' | '\u{2014}')
+        })
+        .trim_end();
+    Some((number, name))
+}
+
+fn chapter_number(title: &str) -> Option<f64> {
+    split_chapter_title(title).map(|(number, _)| number)
 }
 
 fn readable_chapter_path(chapter: &Chapter) -> Result<String> {
@@ -546,84 +611,15 @@ impl SourceProvider for NovelBin {
     const KINDS: &'static [MediaKind] = &[MediaKind::Novel];
 
     fn get_home() -> Result<HomeLayout> {
-        let popular = Listing {
-            id: "popular".into(),
-            name: "Popular novels".into(),
-            kind: 0,
-        };
-        let latest = Listing {
-            id: "latest".into(),
-            name: "Latest updates".into(),
-            kind: 0,
-        };
-        let popular_page = page_result(&get_list("lists/web_popular.json")?, 1, Paging::Local)?;
-        let latest_page = page_result(&get_list("lists/web_latest_1.json")?, 1, Paging::Remote)?;
-        let genres = [
-            "action",
-            "adventure",
-            "fantasy",
-            "romance",
-            "sci-fi",
-            "martial-arts",
-            "xuanhuan",
-            "xianxia",
-            "mystery",
-            "supernatural",
-            "comedy",
-            "drama",
-            "historical",
-            "horror",
-            "psychological",
-        ]
-        .into_iter()
-        .map(|genre| Link {
-            title: genre.replace('-', " ").to_ascii_uppercase(),
-            value: Some(LinkValue::Listing(Listing {
-                id: format!("genre:{genre}"),
-                name: genre.replace('-', " "),
-                kind: 0,
-            })),
-        })
-        .collect();
-        Ok(HomeLayout {
-            components: vec![
-                HomeComponent {
-                    title: Some("Popular novels".into()),
-                    subtitle: None,
-                    value: HomeComponentValue::NovelScroller(
-                        popular_page
-                            .entries
-                            .into_iter()
-                            .filter_map(|entry| match entry {
-                                MediaEntry::Novel(novel) => Some(novel),
-                                _ => None,
-                            })
-                            .collect(),
-                        Some(popular),
-                    ),
-                },
-                HomeComponent {
-                    title: Some("Latest updates".into()),
-                    subtitle: None,
-                    value: HomeComponentValue::NovelScroller(
-                        latest_page
-                            .entries
-                            .into_iter()
-                            .filter_map(|entry| match entry {
-                                MediaEntry::Novel(novel) => Some(novel),
-                                _ => None,
-                            })
-                            .collect(),
-                        Some(latest),
-                    ),
-                },
-                HomeComponent {
-                    title: Some("Browse by genre".into()),
-                    subtitle: None,
-                    value: HomeComponentValue::Links(genres),
-                },
-            ],
-        })
+        home::home(HomeFeatures::NONE)
+    }
+
+    fn get_home_with(features: HomeFeatures) -> Result<HomeLayout> {
+        home::home(features)
+    }
+
+    fn get_search_capabilities(_kind: Option<MediaKind>) -> Result<SearchCapabilities> {
+        Ok(search::capabilities())
     }
 
     fn get_listing(listing: Listing, page: i32) -> Result<MediaPageResult> {
@@ -635,9 +631,9 @@ impl SourceProvider for NovelBin {
         query: &str,
         page: i32,
         _kind: Option<MediaKind>,
-        _filters: Vec<FilterItem>,
+        filters: Vec<FilterItem>,
     ) -> Result<MediaPageResult> {
-        search_page(&get_list("lists/web_search.json")?, query, page)
+        search::search(query, page, &filters)
     }
 
     fn get_media_update(
@@ -652,44 +648,41 @@ impl SourceProvider for NovelBin {
             return Ok(entry);
         }
         let slug = catalog_key(&novel.key).ok_or_else(host_error)?;
-        let details = if needs_details || needs_units {
-            Some(get_json(&format!("novel/{slug}.json"))?)
-        } else {
-            None
-        };
-        if let Some(details) = details.as_ref() {
-            novel.title = string(details, "title").unwrap_or_else(|| novel.title.clone());
-            novel.authors = string(details, "author").map(|author| vec![author]);
-            novel.description = string(details, "description")
-                .and_then(|description| clean_description(&description));
-            novel.tags = details
-                .get("genres")
-                .and_then(Value::as_array)
-                .map(|genres| {
-                    genres
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                });
-            novel.cover = image_url(string(details, "cover").or_else(|| string(details, "image")))
-                .or(novel.cover.take());
-            novel.status = status(string(details, "status").as_deref());
-            novel.content_rating = content_rating(details);
-            novel.nsfw = i32::from(matches!(novel.content_rating, ContentRating::Nsfw));
-            novel.url = Some(format!("{SITE}/novel/{slug}"));
-        }
+        let details = get_json(&format!("novel/{slug}.json"))?;
+        novel.title = string(&details, "title").unwrap_or_else(|| novel.title.clone());
+        novel.authors = string(&details, "author").map(|author| vec![author]);
+        novel.description =
+            string(&details, "description").and_then(|description| clean_description(&description));
+        novel.tags = tags(&details);
+        novel.cover = image_url(string(&details, "cover").or_else(|| string(&details, "image")))
+            .or(novel.cover.take());
+        novel.status = status(string(&details, "status").as_deref());
+        novel.content_rating = content_rating(&details);
+        novel.nsfw = i32::from(matches!(novel.content_rating, ContentRating::Nsfw));
+        novel.url = Some(format!("{SITE}/novel/{slug}"));
         if needs_units {
             let novel_id = details
-                .as_ref()
-                .and_then(|value| value.get("id"))
+                .get("id")
                 .map(|id| {
                     id.as_str()
                         .map(str::to_owned)
                         .unwrap_or_else(|| id.to_string())
                 })
                 .unwrap_or_else(|| slug.to_string());
-            novel.chapters = Some(chapters_for(&slug, &novel_id)?);
+            let novel_id = catalog_key(&novel_id).ok_or_else(host_error)?;
+            // The numeric-id file is the site's chapter list; the slug file is read only when it
+            // fails, so the usual load stays at two requests.
+            let rows = match get_json(&format!("chapters/{novel_id}.json")) {
+                Ok(rows) if rows.is_array() => rows,
+                by_id => chapter_list(by_id, get_json(&format!("chapters/{slug}.json")))?,
+            };
+            let rows = rows.as_array().ok_or_else(host_error)?;
+            let chapters = parse_chapters(&slug, &novel_id, rows)?;
+            novel.catalog = Some(chapter_catalog(
+                details.get("total_chapters").and_then(Value::as_u64),
+                chapters.len(),
+            ));
+            novel.chapters = Some(chapters);
         }
         Ok(entry)
     }
@@ -726,6 +719,7 @@ ito_rs::export_plugin!(NovelBin);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::search_page;
 
     #[test]
     fn canonical_and_historical_series_links_keep_slug_identity() {
@@ -911,6 +905,17 @@ mod tests {
             content_rating(&serde_json::json!({"is_adult":false})),
             ContentRating::Safe
         ));
+        // The live Naruto detail payload uses genre labels, not a boolean adult flag.
+        assert!(matches!(
+            content_rating(
+                &serde_json::json!({"genres":["Fantasy","Adult","Harem","System","Action","Ecchi"]})
+            ),
+            ContentRating::Nsfw
+        ));
+        assert!(matches!(
+            content_rating(&serde_json::json!({"genres":["Yaoi","Romance","Ecchi","Josei"]})),
+            ContentRating::Suggestive
+        ));
     }
 
     #[test]
@@ -992,6 +997,113 @@ mod tests {
             page_result(&empty, 1, Paging::Local).expect("an empty index is an empty listing");
         assert!(none.entries.is_empty());
         assert!(!none.has_next_page);
+    }
+
+    #[test]
+    fn a_partial_toc_index_falls_back_to_the_files_order() {
+        let rows = [
+            serde_json::json!({"id": 5, "title": "Prologue"}),
+            serde_json::json!({"id": 9, "tocIndex": 7, "title": "Chapter 1"}),
+            serde_json::json!({"id": 2, "title": "Chapter 2"}),
+        ];
+        let chapters = parse_chapters("sample", "1", &rows).expect("rows are valid");
+        assert_eq!(
+            chapters
+                .iter()
+                .map(|chapter| chapter.reading_order)
+                .collect::<Vec<_>>(),
+            [Some(0), Some(1), Some(2)]
+        );
+    }
+
+    #[test]
+    fn index_orders_the_file_when_every_row_carries_it() {
+        let rows = [
+            serde_json::json!({"id": 5, "index": 2, "title": "Chapter 3"}),
+            serde_json::json!({"id": 9, "index": 0, "title": "Prologue"}),
+        ];
+        let chapters = parse_chapters("sample", "1", &rows).expect("rows are valid");
+        assert_eq!(
+            chapters
+                .iter()
+                .map(|chapter| chapter.reading_order)
+                .collect::<Vec<_>>(),
+            [Some(2), Some(0)]
+        );
+    }
+
+    #[test]
+    fn toc_index_wins_over_index_when_every_row_carries_it() {
+        let rows = [
+            serde_json::json!({"id": 5, "tocIndex": 3, "index": 0, "title": "Chapter 3"}),
+            serde_json::json!({"id": 9, "tocIndex": 1, "index": 9, "title": "Chapter 1"}),
+        ];
+        let chapters = parse_chapters("sample", "1", &rows).expect("rows are valid");
+        assert_eq!(
+            chapters
+                .iter()
+                .map(|chapter| chapter.reading_order)
+                .collect::<Vec<_>>(),
+            [Some(3), Some(1)]
+        );
+    }
+
+    #[test]
+    fn the_numeric_id_chapter_file_wins_over_the_slug_file() {
+        let chapters = chapter_list(
+            Ok(serde_json::json!([{"id": 1}])),
+            Ok(serde_json::json!([{"id": 2}])),
+        )
+        .expect("a list");
+        assert_eq!(chapters, serde_json::json!([{"id": 1}]));
+    }
+
+    #[test]
+    fn the_slug_chapter_file_is_the_fallback() {
+        let rows = serde_json::json!([{"id": 2}]);
+        let failed_id = chapter_list(Err(host_error()), Ok(rows.clone())).expect("a list");
+        assert_eq!(failed_id, rows);
+        let not_a_list = chapter_list(Ok(serde_json::json!({"unexpected": []})), Ok(rows.clone()))
+            .expect("a list");
+        assert_eq!(not_a_list, rows);
+    }
+
+    #[test]
+    fn no_chapter_list_from_either_file_is_an_error() {
+        assert!(chapter_list(Err(host_error()), Err(host_error())).is_err());
+        assert!(chapter_list(Ok(serde_json::json!({})), Err(host_error())).is_err());
+    }
+
+    #[test]
+    fn bdsm_and_sexy_tags_are_not_safe() {
+        assert!(matches!(
+            content_rating(&serde_json::json!({"genres":["Hot","Romance","BDSM"]})),
+            ContentRating::Nsfw
+        ));
+        assert!(matches!(
+            content_rating(&serde_json::json!({"genres":["Dark","Sexy","Romance"]})),
+            ContentRating::Suggestive
+        ));
+    }
+
+    #[test]
+    fn catalog_completeness_never_claims_a_truncated_list_is_complete() {
+        assert_eq!(
+            chapter_catalog(Some(69), 69).completeness,
+            CatalogCompleteness::Complete
+        );
+        assert_eq!(
+            chapter_catalog(Some(69), 68).completeness,
+            CatalogCompleteness::Partial
+        );
+        assert_eq!(
+            chapter_catalog(None, 69).completeness,
+            CatalogCompleteness::Unknown
+        );
+        assert_eq!(
+            chapter_catalog(Some(68), 69).completeness,
+            CatalogCompleteness::Unknown
+        );
     }
 
     #[test]
