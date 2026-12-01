@@ -1,0 +1,40 @@
+{
+  "items": [
+    {
+      "id": 62932,
+      "hid": "ro8ro",
+      "slug": "all-class-awakening-god-slayer",
+      "title": "All-Class Awakening: God Slayer",
+      "type": "manhua",
+      "status": "releasing",
+      "poster": {
+        "small": "https://s.mfcdn.nl/images/poster/3/84/384d31b4cf530f60ba1642d412b0eb18@100.webp",
+        "medium": "https://s.mfcdn.nl/images/poster/3/84/384d31b4cf530f60ba1642d412b0eb18@300.webp",
+        "large": "https://s.mfcdn.nl/images/poster/3/84/384d31b4cf530f60ba1642d412b0eb18.webp"
+      },
+      "latestChapter": 172,
+      "year": 2025,
+      "rank": 7,
+      "chapterUpdatedAt": "1w ago",
+      "url": "/title/ro8ro-all-class-awakening-god-slayer"
+    },
+    {
+      "id": 56587,
+      "hid": "17rzm",
+      "slug": "game-chuuban-de-shinu-akuyaku-kizoku-ni-tensei-shita-node-hazure-skill-tame-o-kushi-shite-saikyou-o-mezashite-mita",
+      "title": "I'll Use My Skill Taming to Be the Strongest...",
+      "type": "manga",
+      "status": "releasing",
+      "poster": {
+        "small": "https://s.mfcdn.nl/images/poster/c/48/c48510dc1ee5dfdc92759fe0f511975c@100.webp",
+        "medium": "https://s.mfcdn.nl/images/poster/c/48/c48510dc1ee5dfdc92759fe0f511975c@300.webp",
+        "large": "https://s.mfcdn.nl/images/poster/c/48/c48510dc1ee5dfdc92759fe0f511975c.webp"
+      },
+      "latestChapter": 77,
+      "year": 2025,
+      "rank": 126,
+      "chapterUpdatedAt": "3d ago",
+      "url": "/title/17rzm-game-chuuban-de-shinu-akuyaku-kizoku-ni-tensei-shita-node-hazure-skill-tame-o-kushi-shite-saikyou-o-mezashite-mita"
+    }
+  ]
+}

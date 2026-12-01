@@ -1,0 +1,448 @@
+{
+  "data": {
+    "types": [
+      {
+        "value": "manga",
+        "label": "Manga"
+      },
+      {
+        "value": "manhwa",
+        "label": "Manhwa"
+      },
+      {
+        "value": "manhua",
+        "label": "Manhua"
+      },
+      {
+        "value": "other",
+        "label": "Other"
+      }
+    ],
+    "statuses": [
+      {
+        "value": "releasing",
+        "label": "Releasing"
+      },
+      {
+        "value": "finished",
+        "label": "Finished"
+      },
+      {
+        "value": "on_hiatus",
+        "label": "On Hiatus"
+      },
+      {
+        "value": "discontinued",
+        "label": "Discontinued"
+      },
+      {
+        "value": "not_yet_released",
+        "label": "Not Yet Released"
+      }
+    ],
+    "contentRatings": [
+      {
+        "value": "safe",
+        "label": "Safe"
+      },
+      {
+        "value": "suggestive",
+        "label": "Suggestive"
+      },
+      {
+        "value": "erotica",
+        "label": "Erotica"
+      },
+      {
+        "value": "pornographic",
+        "label": "Pornographic"
+      }
+    ],
+    "sorts": [
+      {
+        "value": "relevance:desc",
+        "label": "Best match"
+      },
+      {
+        "value": "chapter_updated_at:desc",
+        "label": "Latest update"
+      },
+      {
+        "value": "created_at:desc",
+        "label": "Recently added"
+      },
+      {
+        "value": "title:asc",
+        "label": "Title (A–Z)"
+      },
+      {
+        "value": "title:desc",
+        "label": "Title (Z–A)"
+      },
+      {
+        "value": "year:desc",
+        "label": "Year (newest)"
+      },
+      {
+        "value": "year:asc",
+        "label": "Year (oldest)"
+      },
+      {
+        "value": "score:desc",
+        "label": "Highest rated"
+      },
+      {
+        "value": "trending:desc",
+        "label": "Trending"
+      },
+      {
+        "value": "views_7d:desc",
+        "label": "Most viewed · 7 days"
+      },
+      {
+        "value": "views_30d:desc",
+        "label": "Most viewed · 30 days"
+      },
+      {
+        "value": "views_total:desc",
+        "label": "Most viewed · all time"
+      },
+      {
+        "value": "follows_total:desc",
+        "label": "Most followed"
+      }
+    ],
+    "genres": [
+      {
+        "id": 1,
+        "name": "Action"
+      },
+      {
+        "id": 268929,
+        "name": "Adult"
+      },
+      {
+        "id": 78,
+        "name": "Adventure"
+      },
+      {
+        "id": 4,
+        "name": "Boys Love"
+      },
+      {
+        "id": 5,
+        "name": "Comedy"
+      },
+      {
+        "id": 268921,
+        "name": "Crime"
+      },
+      {
+        "id": 6,
+        "name": "Drama"
+      },
+      {
+        "id": 7,
+        "name": "Ecchi"
+      },
+      {
+        "id": 79,
+        "name": "Fantasy"
+      },
+      {
+        "id": 9,
+        "name": "Girls Love"
+      },
+      {
+        "id": 268930,
+        "name": "Hentai"
+      },
+      {
+        "id": 268922,
+        "name": "Historical"
+      },
+      {
+        "id": 530,
+        "name": "Horror"
+      },
+      {
+        "id": 13,
+        "name": "Isekai"
+      },
+      {
+        "id": 268923,
+        "name": "Magical Girls"
+      },
+      {
+        "id": 268931,
+        "name": "Mature"
+      },
+      {
+        "id": 19,
+        "name": "Mecha"
+      },
+      {
+        "id": 268924,
+        "name": "Medical"
+      },
+      {
+        "id": 22,
+        "name": "Mystery"
+      },
+      {
+        "id": 268925,
+        "name": "Philosophical"
+      },
+      {
+        "id": 536,
+        "name": "Psychological"
+      },
+      {
+        "id": 26,
+        "name": "Romance"
+      },
+      {
+        "id": 28,
+        "name": "Sci-Fi"
+      },
+      {
+        "id": 538,
+        "name": "Slice of Life"
+      },
+      {
+        "id": 268932,
+        "name": "Smut"
+      },
+      {
+        "id": 34,
+        "name": "Sports"
+      },
+      {
+        "id": 268926,
+        "name": "Superhero"
+      },
+      {
+        "id": 38,
+        "name": "Thriller"
+      },
+      {
+        "id": 268927,
+        "name": "Tragedy"
+      },
+      {
+        "id": 268928,
+        "name": "Wuxia"
+      }
+    ],
+    "themes": [
+      {
+        "id": 268933,
+        "name": "Aliens"
+      },
+      {
+        "id": 268934,
+        "name": "Animals"
+      },
+      {
+        "id": 268935,
+        "name": "Cooking"
+      },
+      {
+        "id": 268936,
+        "name": "Crossdressing"
+      },
+      {
+        "id": 268937,
+        "name": "Delinquents"
+      },
+      {
+        "id": 268938,
+        "name": "Demons"
+      },
+      {
+        "id": 268939,
+        "name": "Genderswap"
+      },
+      {
+        "id": 268940,
+        "name": "Ghosts"
+      },
+      {
+        "id": 268941,
+        "name": "Gyaru"
+      },
+      {
+        "id": 268942,
+        "name": "Harem"
+      },
+      {
+        "id": 268943,
+        "name": "Incest"
+      },
+      {
+        "id": 268944,
+        "name": "Loli"
+      },
+      {
+        "id": 268945,
+        "name": "Mafia"
+      },
+      {
+        "id": 268946,
+        "name": "Magic"
+      },
+      {
+        "id": 268947,
+        "name": "Martial Arts"
+      },
+      {
+        "id": 268948,
+        "name": "Military"
+      },
+      {
+        "id": 268949,
+        "name": "Monster Girls"
+      },
+      {
+        "id": 268950,
+        "name": "Monsters"
+      },
+      {
+        "id": 268951,
+        "name": "Music"
+      },
+      {
+        "id": 268952,
+        "name": "Ninja"
+      },
+      {
+        "id": 268953,
+        "name": "Office Workers"
+      },
+      {
+        "id": 268954,
+        "name": "Police"
+      },
+      {
+        "id": 268955,
+        "name": "Post-Apocalyptic"
+      },
+      {
+        "id": 268956,
+        "name": "Reincarnation"
+      },
+      {
+        "id": 268957,
+        "name": "Reverse Harem"
+      },
+      {
+        "id": 268958,
+        "name": "Samurai"
+      },
+      {
+        "id": 268959,
+        "name": "School Life"
+      },
+      {
+        "id": 268960,
+        "name": "Shota"
+      },
+      {
+        "id": 268961,
+        "name": "Supernatural"
+      },
+      {
+        "id": 268962,
+        "name": "Survival"
+      },
+      {
+        "id": 268963,
+        "name": "Time Travel"
+      },
+      {
+        "id": 268964,
+        "name": "Traditional Games"
+      },
+      {
+        "id": 268965,
+        "name": "Vampires"
+      },
+      {
+        "id": 268966,
+        "name": "Video Games"
+      },
+      {
+        "id": 268967,
+        "name": "Villainess"
+      },
+      {
+        "id": 268968,
+        "name": "Virtual Reality"
+      },
+      {
+        "id": 268969,
+        "name": "Zombies"
+      }
+    ],
+    "demographics": [
+      {
+        "id": 268919,
+        "name": "Josei"
+      },
+      {
+        "id": 340652,
+        "name": "Kodomo"
+      },
+      {
+        "id": 268920,
+        "name": "Seinen"
+      },
+      {
+        "id": 268917,
+        "name": "Shoujo"
+      },
+      {
+        "id": 268918,
+        "name": "Shounen"
+      }
+    ],
+    "formats": [
+      {
+        "id": 268970,
+        "name": "4-Koma"
+      },
+      {
+        "id": 268973,
+        "name": "Adaptation"
+      },
+      {
+        "id": 268971,
+        "name": "Anthology"
+      },
+      {
+        "id": 268972,
+        "name": "Award Winning"
+      },
+      {
+        "id": 268974,
+        "name": "Doujinshi"
+      },
+      {
+        "id": 268978,
+        "name": "Full Color"
+      },
+      {
+        "id": 268976,
+        "name": "Long Strip"
+      },
+      {
+        "id": 268975,
+        "name": "Oneshot"
+      },
+      {
+        "id": 268977,
+        "name": "Web Comic"
+      }
+    ]
+  }
+}

@@ -75,8 +75,8 @@ dependencies = [
 
 [[package]]
 name = "ito-rs"
-version = "0.9.0"
-source = "git+https://github.com/AtiinLabs/ito-rs?rev=224e448c2fc6ce662d2e05ae8384eb01d05a1b77#224e448c2fc6ce662d2e05ae8384eb01d05a1b77"
+version = "0.11.0"
+source = "git+https://github.com/AtiinLabs/ito-rs?rev=1099ef6f47ee9d1b9eddd73ff3ae408747348e9f#1099ef6f47ee9d1b9eddd73ff3ae408747348e9f"
 dependencies = [
  "postcard",
  "serde",
