@@ -1,9 +1,8 @@
 //! Vortex Scans discovery, complete chapter catalogs and public image readers.
 use ito_rs::models::manga::{ContentRating, Manga, Status, Viewer};
 use ito_rs::models::{
-    Chapter, ContentKind, FilterItem, HomeComponent, HomeComponentValue, HomeLayout, LinkValue,
-    Listing, MediaEntry, MediaKind, MediaPageResult, Page, PageContent, PluginImageRequest,
-    Scanlator, Setting, SettingsSchema,
+    Chapter, ContentKind, FilterItem, HomeLayout, LinkValue, Listing, MediaEntry, MediaKind,
+    MediaPageResult, Page, PageContent, PluginImageRequest, Scanlator,
 };
 use ito_rs::net::Request;
 use ito_rs::provider::SourceProvider;
@@ -11,7 +10,11 @@ use ito_rs::{Error, Result};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use url::Url;
+mod home;
 mod rsc;
+mod search;
+mod settings;
+mod time;
 
 const ORIGIN: &str = "https://vortexscans.org";
 const API: &str = "https://api.vortexscans.org/api";
@@ -33,6 +36,24 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 fn string(v: &Value, key: &str) -> Option<String> {
     let s = text(v, key).trim();
     (!s.is_empty()).then(|| s.to_owned())
+}
+fn description(v: &Value) -> Option<String> {
+    let mut description = string(v, "postContent")
+        .map(|s| plain(&s))
+        .unwrap_or_default();
+    if let Some(alternatives) = string(v, "alternativeTitles") {
+        if !description.is_empty() {
+            description.push_str("\n\n");
+        }
+        description.push_str(&alternatives);
+    }
+    (!description.is_empty()).then_some(description)
+}
+
+fn chapter_date(v: &Value) -> Option<f64> {
+    ["becameFreeAt", "createdAt"]
+        .iter()
+        .find_map(|key| time::timestamp(text(v, key)))
 }
 /// A GET request with the Referer that Vortex's pages expect.
 fn get_request(url: &str) -> Request {
@@ -183,7 +204,7 @@ fn plain(html: &str) -> String {
 }
 fn manga(v: &Value) -> Result<Manga> {
     let slug = text(v, "slug");
-    let title = text(v, "postTitle");
+    let title = text(v, "postTitle").trim();
     if title.is_empty() {
         return Err(invalid());
     }
@@ -202,7 +223,7 @@ fn manga(v: &Value) -> Result<Manga> {
         title: title.into(),
         authors: string(v, "author").map(|a| vec![a]),
         artist: string(v, "artist"),
-        description: string(v, "postContent").map(|s| plain(&s)),
+        description: description(v),
         tags: Some(tags),
         cover: string(v, "featuredImage"),
         url: Some(path_url(slug, None)?),
@@ -245,7 +266,7 @@ fn chapter(v: &Value, slug: &str) -> Result<Chapter> {
         title: string(v, "title"),
         volume: None,
         chapter: Some(number),
-        date_updated: None,
+        date_updated: chapter_date(v),
         scanlator: Some(Scanlator::named("Vortex Scans")),
         url: Some(path_url(slug, Some(key))?),
         lang: Some("en".into()),
@@ -285,22 +306,30 @@ fn detail(slug: &str, units: bool) -> Result<Manga> {
         return Err(invalid());
     }
     if units {
+        let show_locked = settings::show_locked()?;
         let id = post["id"].as_u64().ok_or_else(invalid)?;
-        result.chapters = Some(chapters(
-            &json(&format!(
-                "{API}/chapters?postId={id}&skip=0&take=all&order=asc"
-            ))?,
-            slug,
-        )?);
+        result.chapters = Some(
+            chapters(
+                &json(&format!(
+                    "{API}/chapters?postId={id}&skip=0&take=all&order=asc"
+                ))?,
+                slug,
+            )?
+            .into_iter()
+            .filter(|chapter| show_locked || chapter.paywalled != Some(true))
+            .collect(),
+        );
+        result.catalog = Some(ito_rs::models::ChapterCatalog {
+            scope: ito_rs::models::CatalogScope::Visible,
+            completeness: ito_rs::models::CatalogCompleteness::Complete,
+        });
     }
     Ok(result)
 }
 fn tag(value: &str) -> Result<&str> {
     match value {
         "latestUpdate" | "trending" | "new" => Ok(value),
-        _ => Err(Error::NeedsSetup(
-            "Choose latestUpdate, trending, or new in source settings.".into(),
-        )),
+        _ => Err(Error::NotFound("Unknown Vortex listing".into())),
     }
 }
 /// The catalog URL for one page of a browse order. Pages are 1-based.
@@ -436,68 +465,27 @@ fn reader(document: &str, requested: &str) -> Result<Vec<Page>> {
 impl SourceProvider for Vortex {
     const KINDS: &'static [MediaKind] = &[MediaKind::Manga];
     fn get_home() -> Result<HomeLayout> {
-        const HOME_SECTIONS: [(&str, &str); 3] = [
-            ("latestUpdate", "Latest updates"),
-            ("trending", "Trending"),
-            ("new", "New series"),
-        ];
-        // The sections don't depend on each other, so their first pages go out together.
-        let requests = HOME_SECTIONS
-            .iter()
-            .map(|&(id, _)| browse_url("", 1, id).map(|url| get_request(&url)))
-            .collect::<Result<Vec<_>>>()?;
-        let mut components = Vec::new();
-        for ((id, name), response) in HOME_SECTIONS.into_iter().zip(Request::send_all(&requests)) {
-            let response = response?;
-            let value = json_body(classify(response.status, response.body)?)?;
-            let entries = catalog(&value, 1)?
-                .entries
-                .into_iter()
-                .filter_map(|v| {
-                    if let MediaEntry::Manga(m) = v {
-                        Some(m)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            components.push(HomeComponent {
-                title: Some(name.into()),
-                subtitle: None,
-                value: HomeComponentValue::Scroller(
-                    entries,
-                    Some(Listing {
-                        id: id.into(),
-                        name: name.into(),
-                        kind: 0,
-                    }),
-                ),
-            });
-        }
-        Ok(HomeLayout { components })
+        home::build(&html(ORIGIN)?, settings::show_locked()?)
     }
-    fn get_settings() -> Option<SettingsSchema> {
-        Some(SettingsSchema {
-            settings: vec![Setting::Picker {
-                id: "browse_order".into(),
-                name: "Browse order".into(),
-                summary: Some(
-                    "latestUpdate: recently updated; trending: hot series; new: recently added."
-                        .into(),
-                ),
-                options: vec!["latestUpdate".into(), "trending".into(), "new".into()],
-                default_value: "latestUpdate".into(),
-            }],
-        })
+    fn get_settings_form() -> Result<ito_rs::controls::SettingsForm> {
+        Ok(settings::form())
+    }
+    fn get_search_capabilities(
+        kind: Option<MediaKind>,
+    ) -> Result<ito_rs::controls::SearchCapabilities> {
+        if kind.is_some_and(|kind| kind != MediaKind::Manga) {
+            return Err(Error::Unsupported);
+        }
+        Ok(search::capabilities())
     }
     fn get_listing(listing: Listing, page: i32) -> Result<MediaPageResult> {
-        browse("", page, &listing.id)
+        home::listing(&listing.id, page)
     }
     fn search(
         query: &str,
         page: i32,
         kind: Option<MediaKind>,
-        _filters: Vec<FilterItem>,
+        filters: Vec<FilterItem>,
     ) -> Result<MediaPageResult> {
         if kind.is_some_and(|kind| kind != MediaKind::Manga) {
             return Err(Error::Unsupported);
@@ -513,8 +501,7 @@ impl SourceProvider for Vortex {
                 has_next_page: false,
             });
         }
-        let order = ito_rs::defaults::get("browse_order")?.unwrap_or_else(|| "latestUpdate".into());
-        browse(query, page, &order)
+        search::browse(query, page, &filters)
     }
     fn get_media_update(
         entry: MediaEntry,
@@ -529,10 +516,12 @@ impl SourceProvider for Vortex {
             if needs_details {
                 if !needs_units {
                     updated.chapters = entry.chapters;
+                    updated.catalog = entry.catalog;
                 }
                 entry = updated;
             } else {
                 entry.chapters = updated.chapters;
+                entry.catalog = updated.catalog;
             }
         }
         Ok(MediaEntry::Manga(entry))
@@ -561,6 +550,10 @@ impl SourceProvider for Vortex {
                 .find(|c| c.key == chapter_slug)
                 .ok_or_else(|| Error::NotFound("Vortex chapter was not found".into()))?;
             item.chapters = Some(vec![selected]);
+            item.catalog = Some(ito_rs::models::ChapterCatalog {
+                scope: ito_rs::models::CatalogScope::Visible,
+                completeness: ito_rs::models::CatalogCompleteness::Partial,
+            });
         }
         Ok(LinkValue::Manga(item))
     }
@@ -649,6 +642,18 @@ mod tests {
             list.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(),
             vec!["chapter-1", "chapter-2", "chapter-47", "chapter-48"]
         );
+    }
+    #[test]
+    fn captured_chapters_use_free_release_date_before_original_upload() {
+        let value: Value = serde_json::from_str(include_str!("fixtures/chapter-dates.json"))
+            .expect("captured chapters");
+        let chapters = chapters(&value, "world-extinction-war").expect("complete trimmed fixture");
+        ito_rs::catalog::validate_chapters(&chapters).expect("chapter contract");
+        assert_eq!(
+            chapters.last().expect("latest chapter").date_updated,
+            time::timestamp("2026-12-01T01:03:02.810Z")
+        );
+        assert_eq!(chapters.last().expect("latest chapter").chapter, Some(19.0));
     }
     #[test]
     fn reader_orders_public_pages_and_refuses_locked_data() {
