@@ -1,4 +1,7 @@
 //! ManhuaPlus catalog and reader for the original .com site.
+mod dates;
+mod home;
+mod search;
 #[cfg(target_arch = "wasm32")]
 use ito_rs::export_plugin;
 use ito_rs::{
@@ -94,10 +97,46 @@ fn image_url(value: &str) -> Option<String> {
         None
     }
 }
-fn image(node: ElementRef<'_>) -> Option<String> {
-    ["data-src", "data-lazy-src", "src"]
+/// Where an image is shown. Covers want a mid-size rendition; reader pages keep their own source.
+#[derive(Clone, Copy)]
+enum ImageUse {
+    Cover,
+    Page,
+}
+fn image(node: ElementRef<'_>, usage: ImageUse) -> Option<String> {
+    // Use only URLs actually advertised by the site, not guessed original filenames.
+    let candidates: Vec<_> = ["data-srcset", "srcset"]
         .into_iter()
-        .find_map(|key| node.value().attr(key).and_then(image_url))
+        .filter_map(|key| node.value().attr(key))
+        .flat_map(|set| set.split(','))
+        .filter_map(|part| {
+            let mut fields = part.split_whitespace();
+            let url = image_url(fields.next()?)?;
+            let width = fields.next()?.strip_suffix('w')?.parse::<u32>().ok()?;
+            Some((width, url))
+        })
+        .collect();
+    let widest = || {
+        candidates
+            .iter()
+            .max_by_key(|(width, _)| *width)
+            .map(|(_, url)| url.clone())
+    };
+    let declared = || {
+        ["data-src", "data-lazy-src", "src"]
+            .into_iter()
+            .find_map(|key| node.value().attr(key).and_then(image_url))
+    };
+    match usage {
+        ImageUse::Cover => candidates
+            .iter()
+            .filter(|(width, _)| *width >= 350)
+            .min_by_key(|(width, _)| *width)
+            .map(|(_, url)| url.clone())
+            .or_else(widest)
+            .or_else(declared),
+        ImageUse::Page => declared().or_else(widest),
+    }
 }
 fn check_response(status: u16, html: &str) -> Result<()> {
     // These are challenge-page markers, not ordinary embedded captcha widgets.
@@ -119,17 +158,31 @@ fn check_response(status: u16, html: &str) -> Result<()> {
         _ => Err(Error::Server(format!("ManhuaPlus returned HTTP {status}"))),
     }
 }
-fn request(path: &str) -> Result<String> {
-    if !path.starts_with('/') || path.starts_with("//") {
-        return Err(Error::Unsupported);
-    }
-    let mut req = Request::get(format!("{ORIGIN}{path}"));
-    req.header("Referer", REFERER);
-    let response = req.send()?;
+fn response_document(response: ito_rs::net::NetResponse) -> Result<(String, Option<f64>)> {
+    let now = response
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("date"))
+        .and_then(|(_, value)| dates::http_date(value));
     let html = String::from_utf8(response.body)
         .map_err(|_| Error::Host("ManhuaPlus returned invalid HTML".into()))?;
     check_response(response.status as u16, &html)?;
-    Ok(html)
+    Ok((html, now))
+}
+fn page_request(path: &str) -> Request {
+    let mut req = Request::get(format!("{ORIGIN}{path}"));
+    req.header("Referer", REFERER)
+        .header("User-Agent", USER_AGENT);
+    req
+}
+fn request_dated(path: &str) -> Result<(String, Option<f64>)> {
+    if !path.starts_with('/') || path.starts_with("//") {
+        return Err(Error::Unsupported);
+    }
+    response_document(page_request(path).send()?)
+}
+fn request(path: &str) -> Result<String> {
+    request_dated(path).map(|(html, _)| html)
 }
 fn manga(path: &str, title: String, cover: Option<String>) -> Manga {
     Manga {
@@ -183,7 +236,8 @@ fn entries(root: &Html) -> Result<Vec<MediaEntry>> {
         out.push(MediaEntry::Manga(manga(
             &path,
             title,
-            card.select(&images).find_map(image),
+            card.select(&images)
+                .find_map(|img| image(img, ImageUse::Cover)),
         )));
     }
     Ok(out)
@@ -265,9 +319,10 @@ fn chapter_number(label: &str, path: &str) -> Option<f64> {
         })
         .filter(|n| n.is_finite() && *n >= 0.0 && *n <= ito_rs::catalog::MAX_ABS_NUMBER)
 }
-fn chapters(root: &Html) -> Result<Vec<Chapter>> {
+fn chapters(root: &Html, now: Option<f64>) -> Result<(Vec<Chapter>, bool)> {
     let mut chapters = Vec::new();
     let mut seen = HashSet::new();
+    let mut skipped = false;
     let anchors = selector("a[href]")?;
     let locks = selector(".chapter-lock, .chapter-locked, .fa-lock, .ion-locked")?;
     for row in root.select(&selector(
@@ -277,6 +332,7 @@ fn chapters(root: &Html) -> Result<Vec<Chapter>> {
             .select(&anchors)
             .find_map(|a| Some((a, chapter_path(a.value().attr("href")?)?)))
         else {
+            skipped = true;
             continue;
         };
         if !seen.insert(path.clone()) {
@@ -292,6 +348,10 @@ fn chapters(root: &Html) -> Result<Vec<Chapter>> {
         chapters.push(Chapter {
             title: Some(title.clone()),
             chapter: chapter_number(&title, &path),
+            date_updated: row
+                .select(&selector(".chapter-release-date")?)
+                .next()
+                .and_then(|node| dates::parse(&text(node), now)),
             url: Some(format!("{ORIGIN}{path}")),
             lang: Some("en".into()),
             paywalled: Some(locked),
@@ -309,18 +369,52 @@ fn chapters(root: &Html) -> Result<Vec<Chapter>> {
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => std::cmp::Ordering::Equal,
     });
-    Ok(chapters)
+    Ok((chapters, skipped))
 }
-fn parse_update(mut m: Manga, html: &str, details: bool, units: bool) -> Result<Manga> {
+/// The synopsis with its paragraphs kept apart; a synopsis without paragraph markup is its plain text.
+fn description(root: &Html) -> Result<Option<String>> {
+    let Some(node) = root
+        .select(&selector(".description-summary .summary__content")?)
+        .next()
+    else {
+        return Ok(None);
+    };
+    let paragraphs: Vec<_> = node
+        .select(&selector("p")?)
+        .map(text)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let joined = if paragraphs.is_empty() {
+        text(node)
+    } else {
+        paragraphs.join("\n\n")
+    };
+    Ok((!joined.is_empty()).then_some(joined))
+}
+fn parse_update(
+    m: Manga,
+    html: &str,
+    details: bool,
+    units: bool,
+    now: Option<f64>,
+) -> Result<Manga> {
     check_response(200, html)?;
-    let root = Html::parse_document(html);
+    parse_update_root(m, &Html::parse_document(html), details, units, now)
+}
+fn parse_update_root(
+    mut m: Manga,
+    root: &Html,
+    details: bool,
+    units: bool,
+    now: Option<f64>,
+) -> Result<Manga> {
     if details {
-        m.title = first_text(&root, ".post-title h1, .post-title h2, h1")?
+        m.title = first_text(root, ".post-title h1, .post-title h2, h1")?
             .ok_or_else(|| Error::Html("ManhuaPlus series title was not found".into()))?;
         m.cover = root
             .select(&selector(".summary_image img")?)
-            .find_map(image);
-        m.description = first_text(&root, ".description-summary .summary__content")?;
+            .find_map(|img| image(img, ImageUse::Cover));
+        m.description = description(root)?;
         m.tags = Some(
             root.select(&selector(".genres-content a")?)
                 .map(text)
@@ -333,7 +427,16 @@ fn parse_update(mut m: Manga, html: &str, details: bool, units: bool) -> Result<
             .filter(|s| !s.is_empty())
             .collect();
         m.authors = (!authors.is_empty()).then_some(authors);
-        m.artist = first_text(&root, ".artist-content")?;
+        let artists: Vec<_> = root
+            .select(&selector(".artist-content a")?)
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .collect();
+        m.artist = if artists.is_empty() {
+            first_text(root, ".artist-content")?
+        } else {
+            Some(artists.join(", "))
+        };
         for row in root.select(&selector(".post-content_item")?) {
             let heading = row
                 .select(&selector(".summary-heading")?)
@@ -350,6 +453,10 @@ fn parse_update(mut m: Manga, html: &str, details: bool, units: bool) -> Result<
                     Status::Completed
                 } else if value.contains("ongoing") {
                     Status::Ongoing
+                } else if value.contains("cancel") {
+                    Status::Cancelled
+                } else if value.contains("on hold") {
+                    Status::Hiatus
                 } else {
                     Status::Unknown
                 };
@@ -357,7 +464,16 @@ fn parse_update(mut m: Manga, html: &str, details: bool, units: bool) -> Result<
         }
     }
     if units {
-        m.chapters = Some(chapters(&root)?);
+        let (found_chapters, skipped) = chapters(root, now)?;
+        m.chapters = Some(found_chapters);
+        m.catalog = Some(ChapterCatalog {
+            scope: CatalogScope::Visible,
+            completeness: if skipped {
+                CatalogCompleteness::Partial
+            } else {
+                CatalogCompleteness::Complete
+            },
+        });
     }
     Ok(m)
 }
@@ -374,7 +490,8 @@ fn update(entry: MediaEntry, details: bool, units: bool) -> Result<MediaEntry> {
         .and_then(series_path)
         .or_else(|| series_path(&format!("/manga/{}/", m.key)))
         .ok_or(Error::Unsupported)?;
-    parse_update(m, &request(&path)?, details, units).map(MediaEntry::Manga)
+    let (html, now) = request_dated(&path)?;
+    parse_update(m, &html, details, units, now).map(MediaEntry::Manga)
 }
 /// The reader's part of a chapter page: from its `reading-content` element to the next chapter picker, or to the
 /// end. The rest of the page carries pickers listing every chapter of the series, megabytes for a long one, and
@@ -385,7 +502,9 @@ fn reader_section(html: &str) -> Option<&str> {
         let start = from + offset;
         let tag_end = start + html[start..].find('>')?;
         if has_class(&html[start..tag_end], "reading-content") {
-            let end = html[tag_end..].find("<select").map_or(html.len(), |i| tag_end + i);
+            let end = html[tag_end..]
+                .find("<select")
+                .map_or(html.len(), |i| tag_end + i);
             return Some(&html[start..end]);
         }
         from = tag_end;
@@ -441,7 +560,7 @@ fn reader_pages(html: &str, path: &str) -> Result<Vec<Page>> {
         }) {
             continue;
         }
-        let Some(url) = image(node) else {
+        let Some(url) = image(node, ImageUse::Page) else {
             continue;
         };
         if !seen.insert(url.clone()) {
@@ -505,24 +624,11 @@ fn browse_listing() -> Listing {
 impl SourceProvider for ManhuaPlus {
     const KINDS: &'static [MediaKind] = &[MediaKind::Manga];
     fn get_home() -> Result<HomeLayout> {
-        let root = Html::parse_document(&request("/")?);
-        let items = entries(&root)?;
-        if items.is_empty() {
-            return Err(Error::Html("ManhuaPlus home manga were not found".into()));
-        }
-        Ok(HomeLayout {
-            components: vec![HomeComponent {
-                title: Some("Latest manga".into()),
-                subtitle: None,
-                value: HomeComponentValue::MediaScroller(items, Some(browse_listing())),
-            }],
-        })
+        home::get()
     }
     fn get_listing(listing: Listing, page: i32) -> Result<MediaPageResult> {
-        if listing.id != "manga" && listing.id != "/manga/" {
-            return Err(Error::Unsupported);
-        }
-        parse_listing(&request(&listing_path(page, None)?)?, false)
+        let path = home::listing_path(&listing.id, page)?;
+        parse_listing(&request(&path)?, false)
     }
     fn search(
         query: &str,
@@ -530,10 +636,30 @@ impl SourceProvider for ManhuaPlus {
         kind: Option<MediaKind>,
         filters: Vec<FilterItem>,
     ) -> Result<MediaPageResult> {
-        if kind.is_some_and(|k| k != MediaKind::Manga) || !filters.is_empty() {
+        if kind.is_some_and(|k| k != MediaKind::Manga) {
             return Err(Error::Unsupported);
         }
-        parse_listing(&request(&listing_path(page, Some(query))?)?, true)
+        parse_listing(&request(&search::path(query, page, &filters)?)?, true)
+    }
+    fn get_search_capabilities(
+        kind: Option<MediaKind>,
+    ) -> Result<ito_rs::controls::SearchCapabilities> {
+        if kind.is_some_and(|k| k != MediaKind::Manga) {
+            return Err(Error::Unsupported);
+        }
+        match request("/?s=&post_type=wp-manga") {
+            Ok(html) => search::capabilities(&html),
+            Err(_) => Ok(search::fallback_capabilities()),
+        }
+    }
+    fn get_search_suggestions(
+        query: &str,
+        kind: Option<MediaKind>,
+    ) -> Result<Vec<ito_rs::controls::SearchSuggestion>> {
+        if kind.is_some_and(|k| k != MediaKind::Manga) {
+            return Err(Error::Unsupported);
+        }
+        search::suggest(query)
     }
     fn get_media_update(entry: MediaEntry, details: bool, units: bool) -> Result<MediaEntry> {
         update(entry, details, units)
@@ -619,7 +745,8 @@ mod tests {
           <li class="wp-manga-chapter locked"><a href="/manga/example/chapter-0/">Chapter 0</a></li>
           </ul></div>"#,
         );
-        let rows = chapters(&root).unwrap();
+        let (rows, partial) = chapters(&root, None).unwrap();
+        assert!(partial);
         assert_eq!(
             rows.iter().map(|c| c.chapter).collect::<Vec<_>>(),
             [Some(0.0), Some(2.0), Some(536.1)]
@@ -631,11 +758,9 @@ mod tests {
     #[test]
     fn chapter_keys_are_frozen() {
         let root = Html::parse_document(include_str!("../tests/fixtures/chapter_list.html"));
-        let keys = chapters(&root)
-            .unwrap()
-            .into_iter()
-            .map(|c| c.key)
-            .collect::<Vec<_>>();
+        let (chapters, partial) = chapters(&root, None).unwrap();
+        assert!(!partial);
+        let keys = chapters.into_iter().map(|c| c.key).collect::<Vec<_>>();
         assert_eq!(
             keys,
             [
@@ -732,7 +857,8 @@ mod tests {
             write!(html, "<li class='wp-manga-chapter'><a href='/manga/example/chapter-{number}/'>Chapter {number}</a></li>").unwrap();
         }
         html.push_str("</ul></div>");
-        let rows = chapters(&Html::parse_document(&html)).unwrap();
+        let (rows, partial) = chapters(&Html::parse_document(&html), None).unwrap();
+        assert!(!partial);
         assert_eq!(rows.len(), 3400);
         assert_eq!(rows[0].chapter, Some(0.0));
         assert_eq!(rows[3399].chapter, Some(3399.0));
@@ -767,6 +893,7 @@ mod tests {
             html,
             true,
             true,
+            None,
         )
         .unwrap();
         assert_eq!(m.title, "Example");
@@ -782,5 +909,36 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Some(1.0), Some(2.0), Some(3.0)]
         );
+    }
+    #[test]
+    fn detail_keeps_paragraphs_artists_and_site_statuses() {
+        let html = r#"<h1>Example</h1>
+          <div class="artist-content"><a>One</a>, <a>Two</a></div>
+          <div class="description-summary"><div class="summary__content"><p>First  line.</p><p> </p><p>Second line.</p></div></div>
+          <div class="post-content_item"><div class="summary-heading">Status</div><div class="summary-content">On Hold</div></div>"#;
+        let m = parse_update(
+            manga("/manga/example/", String::new(), None),
+            html,
+            true,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(m.artist.as_deref(), Some("One, Two"));
+        assert_eq!(
+            m.description.as_deref(),
+            Some("First line.\n\nSecond line.")
+        );
+        assert!(matches!(m.status, Status::Hiatus));
+        let canceled = html.replace("On Hold", "Canceled");
+        let m = parse_update(
+            manga("/manga/example/", String::new(), None),
+            &canceled,
+            true,
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(matches!(m.status, Status::Cancelled));
     }
 }
