@@ -1,13 +1,20 @@
-use std::collections::HashMap;
-use ito_rs::export_manga_plugin;
-use ito_rs::provider::MangaProvider;
-use ito_rs::models::{Listing, FilterItem, Page, PageContent, HomeLayout, HomeComponent, HomeComponentValue, Setting, SettingsSchema, LinkValue, ContentKind};
-use ito_rs::models::manga::{Manga, Chapter, PageResult, Status, ContentRating, Viewer};
-use ito_rs::net::{NetResponse, Request};
 use ito_rs::Result;
+use ito_rs::catalog::MAX_ABS_DATE;
 use ito_rs::env;
+use ito_rs::export_manga_plugin;
+use ito_rs::models::featured::HomeFeatures;
+use ito_rs::models::manga::{Chapter, ContentRating, Manga, PageResult, Status, Viewer};
+use ito_rs::models::{
+    ContentKind, FilterItem, HomeLayout, LinkValue, Listing, Page, PageContent, Setting,
+    SettingsSchema,
+};
+use ito_rs::net::{NetResponse, Request};
+use ito_rs::provider::MangaProvider;
 use serde::Deserialize;
+use std::collections::HashMap;
 
+mod home;
+mod search;
 mod vrf;
 
 const BASE_URL: &str = "https://mangafire.to";
@@ -27,14 +34,22 @@ struct ApiMeta {
     last_page: Option<i32>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ApiManga {
     hid: String,
     title: String,
     poster: Option<ApiPoster>,
+    #[serde(rename = "type")]
+    manga_type: Option<String>,
+    status: Option<String>,
+    year: Option<i32>,
+    #[serde(rename = "latestChapter")]
+    latest_chapter: Option<f64>,
+    #[serde(rename = "chapterUpdatedAt")]
+    chapter_updated_at: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ApiPoster {
     small: Option<String>,
     medium: Option<String>,
@@ -58,6 +73,12 @@ struct ApiMangaDetails {
     authors: Option<Vec<ApiEntity>>,
     genres: Option<Vec<ApiEntity>>,
     themes: Option<Vec<ApiEntity>>,
+    artists: Option<Vec<ApiEntity>>,
+    demographics: Option<Vec<ApiEntity>>,
+    #[serde(rename = "contentRating")]
+    content_rating: Option<String>,
+    year: Option<i32>,
+    rating: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +91,8 @@ struct ApiChapter {
     id: i32,
     number: f64,
     name: Option<String>,
+    #[serde(rename = "createdAt")]
+    created_at: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -94,7 +117,9 @@ fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
             _ => out.push_str(&format!("%{:02X}", byte)),
         }
     }
@@ -156,26 +181,35 @@ fn api_request(path: &str, params: &mut [(&str, String)]) -> Request {
 /// Checks an `/api` response's status and decodes its JSON body.
 fn decode_api<T: for<'de> Deserialize<'de>>(response: NetResponse) -> Result<T> {
     if response.status != 200 {
-        return Err(ito_rs::Error::Host(format!("MangaFire API returned HTTP {}", response.status)));
+        return Err(ito_rs::Error::Host(format!(
+            "MangaFire API returned HTTP {}",
+            response.status
+        )));
     }
-    serde_json::from_slice::<T>(&response.body).map_err(|e| ito_rs::Error::Host(format!("JSON error: {}", e)))
+    serde_json::from_slice::<T>(&response.body)
+        .map_err(|e| ito_rs::Error::Host(format!("JSON error: {}", e)))
 }
 
 fn api<T: for<'de> Deserialize<'de>>(path: &str, params: &mut [(&str, String)]) -> Result<T> {
     decode_api(api_request(path, params).send()?)
 }
 
-/// Builds the signed request for one page of the trending titles.
-fn top_titles_request(days: i32) -> Request {
+/// Builds the signed request for the trending titles over the last `days` days. The endpoint has
+/// no paging and accepts at most `TOP_TITLES_MAX` rows.
+fn top_titles_request(days: i32, limit: i32) -> Request {
     api_request(
         "/top-titles",
         &mut [
             ("type", "trending".to_string()),
             ("days", days.to_string()),
-            ("limit", "30".to_string()),
+            ("limit", limit.to_string()),
         ],
     )
 }
+
+const TOP_TITLES_MAX: i32 = 60;
+/// Trending windows the site offers, in days.
+const TRENDING_DAYS: [i32; 3] = [1, 7, 30];
 
 /// Builds the signed request for one page of hot updates.
 fn hot_updates_request(page: i32) -> Request {
@@ -200,10 +234,10 @@ fn manga_from_api(item: ApiManga) -> Manga {
         description: None,
         tags: None,
         url: Some(format!("{}/title/{}", BASE_URL, item.hid)),
-        status: Status::Unknown,
+        status: status_for(item.status.as_deref()),
         content_rating: ContentRating::Safe,
         nsfw: 0,
-        viewer: Viewer::Default,
+        viewer: viewer_for_type(item.manga_type.as_deref()),
         chapters: None,
         catalog: None,
     }
@@ -226,26 +260,76 @@ fn viewer_for_type(manga_type: Option<&str>) -> Viewer {
 fn status_for(status: Option<&str>) -> Status {
     match status {
         Some("releasing") => Status::Ongoing,
-        Some("completed") => Status::Completed,
+        Some("finished" | "completed") => Status::Completed,
         Some("on_hiatus") => Status::Hiatus,
         Some("discontinued") => Status::Cancelled,
         _ => Status::Unknown,
     }
 }
 
-/// Removes HTML tags from a synopsis fragment, keeping text content.
+/// Cleans a synopsis fragment: `<br>` and block ends become line breaks, other tags are dropped
+/// and character references are decoded. Runs of blank lines collapse to one paragraph break.
 fn strip_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
+    let mut rest = html;
+    while let Some(start) = rest.find(['<', '&']) {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        if rest.starts_with('<') {
+            let Some(end) = rest.find('>') else {
+                rest = "";
+                break;
+            };
+            let name = rest[1..end]
+                .trim_start_matches('/')
+                .split(|c: char| c.is_whitespace() || c == '/')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(name.as_str(), "br" | "p" | "div" | "li") {
+                out.push('\n');
+            }
+            rest = &rest[end + 1..];
+        } else if let Some((decoded, len)) = decode_entity(rest) {
+            out.push(decoded);
+            rest = &rest[len..];
+        } else {
+            out.push('&');
+            rest = &rest[1..];
         }
     }
-    out.trim().to_string()
+    out.push_str(rest);
+    let mut lines: Vec<&str> = Vec::new();
+    for line in out.lines().map(str::trim) {
+        if line.is_empty() && lines.last().is_none_or(|last| last.is_empty()) {
+            continue;
+        }
+        lines.push(line);
+    }
+    lines.join("\n").trim().to_string()
+}
+
+/// Decodes the character reference at the start of `text`, returning it and its byte length.
+fn decode_entity(text: &str) -> Option<(char, usize)> {
+    let end = text.find(';').filter(|end| *end <= 10)?;
+    let body = &text[1..end];
+    let decoded = match body {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => ' ',
+        _ => {
+            let number = body.strip_prefix('#')?;
+            let code = match number.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => number.parse().ok()?,
+            };
+            char::from_u32(code)?
+        }
+    };
+    Some((decoded, end + 1))
 }
 
 /// Maps one language's chapter page into the destination, keeping the site's order.
@@ -260,6 +344,7 @@ fn append_chapters_from_api(
         chapters.push(Chapter {
             title,
             chapter: Some(item.number),
+            date_updated: item.created_at.filter(|d| d.is_finite() && d.abs() <= MAX_ABS_DATE),
             url: Some(format!("{}/title/{}/chapter/{}", BASE_URL, hid, item.id)),
             lang: Some(lang.to_string()),
             ..Chapter::new(item.id.to_string(), ContentKind::Images)
@@ -314,6 +399,16 @@ fn chapter_page(hid: &str, lang: &str, page: i32) -> Result<ApiResponse<ApiChapt
 
 impl MangaFire {
     fn get_langs() -> Vec<String> {
+        if let Ok(Some(saved)) = ito_rs::defaults::get("languages") {
+            let language = match saved.as_str() {
+                "es-419" => "es-la",
+                "pt-BR" => "pt-br",
+                other => other,
+            };
+            if search::LANGUAGES.iter().any(|(code, _)| *code == language) {
+                return vec![language.to_string()];
+            }
+        }
         let preferred = env::get_preferred_languages().unwrap_or_default();
         if preferred.is_empty() {
             vec!["en".to_string()]
@@ -328,18 +423,57 @@ impl MangaFire {
     }
 }
 
+fn apply_details(manga: &mut Manga, d: ApiMangaDetails) {
+    manga.title = d.title;
+    manga.cover = d.poster.and_then(|p| p.large.or(p.medium).or(p.small));
+    manga.description = d.synopsis_html.as_deref().map(strip_tags);
+    manga.authors = d
+        .authors
+        .map(|items| items.into_iter().map(|e| e.title).collect::<Vec<_>>())
+        .filter(|items| !items.is_empty());
+    manga.artist = d
+        .artists
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|e| e.title)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .filter(|text| !text.is_empty());
+    let tags: Vec<String> = d
+        .genres
+        .unwrap_or_default()
+        .into_iter()
+        .chain(d.themes.unwrap_or_default())
+        .chain(d.demographics.unwrap_or_default())
+        .map(|e| e.title)
+        .collect();
+    manga.tags = (!tags.is_empty()).then_some(tags);
+    manga.status = status_for(d.status.as_deref());
+    manga.viewer = viewer_for_type(d.manga_type.as_deref());
+    manga.content_rating = match d.content_rating.as_deref() {
+        Some("suggestive") => ContentRating::Suggestive,
+        Some("erotica" | "pornographic") => ContentRating::Nsfw,
+        _ => ContentRating::Safe,
+    };
+    manga.nsfw = i32::from(matches!(manga.content_rating, ContentRating::Nsfw));
+    manga.url = Some(format!("{}/title/{}", BASE_URL, manga.key));
+}
+
 impl MangaProvider for MangaFire {
     fn get_settings() -> Option<SettingsSchema> {
         Some(SettingsSchema {
-            settings: vec![
-                Setting::Picker {
-                    id: "languages".to_string(),
-                    name: "Content Languages".to_string(),
-                    summary: Some("Select languages for manga content".to_string()),
-                    options: vec!["en", "es", "es-419", "fr", "ja", "pt", "pt-BR"].into_iter().map(String::from).collect(),
-                    default_value: "en".to_string(),
-                }
-            ]
+            settings: vec![Setting::Picker {
+                id: "languages".to_string(),
+                name: "Content Languages".to_string(),
+                summary: Some("Select languages for manga content".to_string()),
+                options: search::LANGUAGES
+                    .iter()
+                    .map(|(code, _)| code.to_string())
+                    .collect(),
+                default_value: "en".to_string(),
+            }],
         })
     }
 
@@ -349,7 +483,10 @@ impl MangaProvider for MangaFire {
             return Err(ito_rs::Error::Host("Unsupported URL".to_string()));
         };
         let rest = &url[idx + "/title/".len()..];
-        let hid: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        let hid: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
         if hid.is_empty() {
             return Err(ito_rs::Error::Host("Unsupported URL".to_string()));
         }
@@ -372,92 +509,102 @@ impl MangaProvider for MangaFire {
     }
 
     fn get_home() -> Result<HomeLayout> {
-        const TRENDING: [(&str, i32); 3] = [
-            ("Trending Today", 1),
-            ("Trending This Week", 7),
-            ("Trending This Month", 30),
-        ];
-        // The trending sections and the hot updates don't depend on each other, so they go out together.
-        let mut requests: Vec<Request> = TRENDING
-            .iter()
-            .map(|&(_, days)| top_titles_request(days))
-            .collect();
-        requests.push(hot_updates_request(1));
-        let mut responses = Request::send_all(&requests).into_iter();
-        let mut next_page = || -> Result<ApiResponse<ApiManga>> {
-            decode_api(
-                responses
-                    .next()
-                    .expect("send_all returns one result per request")?,
-            )
-        };
+        home::home(HomeFeatures::NONE)
+    }
 
-        let mut components = Vec::new();
-        for (title, _) in TRENDING {
-            let entries: Vec<Manga> = next_page()?.items.into_iter().map(manga_from_api).collect();
-            if !entries.is_empty() {
-                components.push(HomeComponent {
-                    title: Some(title.to_string()),
-                    subtitle: None,
-                    value: HomeComponentValue::Scroller(entries, None),
-                });
-            }
-        }
+    fn get_home_with(features: HomeFeatures) -> Result<HomeLayout> {
+        home::home(features)
+    }
 
-        let hot = page_from_api(next_page()?);
-        if !hot.entries.is_empty() {
-            components.push(HomeComponent {
-                title: Some("Recently Updated".to_string()),
-                subtitle: None,
-                value: HomeComponentValue::MangaList(
-                    false,
-                    None,
-                    hot.entries,
-                    Some(Listing { id: "hot".to_string(), name: "Recently Updated".to_string(), kind: 0 }),
-                ),
-            });
-        }
+    fn get_search_capabilities() -> Result<ito_rs::controls::SearchCapabilities> {
+        search::capabilities()
+    }
 
-        Ok(HomeLayout { components })
+    fn get_settings_form() -> Result<ito_rs::controls::SettingsForm> {
+        Ok(search::settings())
     }
 
     fn get_manga_list(listing: Listing, page: i32) -> Result<PageResult> {
+        if let Some(id) = listing
+            .id
+            .strip_prefix("genre:")
+            .filter(|id| id.parse::<u32>().is_ok())
+        {
+            return api(
+                "/titles",
+                &mut [
+                    ("genres_in[]", id.to_owned()),
+                    ("page", page.to_string()),
+                    ("limit", PAGE_LIMIT.to_string()),
+                ],
+            )
+            .map(page_from_api);
+        }
+        if let Some(days) = listing
+            .id
+            .strip_prefix("top:")
+            .and_then(|days| days.parse::<i32>().ok())
+            .filter(|days| TRENDING_DAYS.contains(days))
+        {
+            // One unpaged list: later pages are empty.
+            if page > 1 {
+                return Ok(PageResult {
+                    entries: Vec::new(),
+                    has_next_page: false,
+                });
+            }
+            let response: ApiResponse<ApiManga> =
+                decode_api(top_titles_request(days, TOP_TITLES_MAX).send()?)?;
+            return Ok(PageResult {
+                entries: home::unique(response.items, TOP_TITLES_MAX as usize)
+                    .into_iter()
+                    .map(manga_from_api)
+                    .collect(),
+                has_next_page: false,
+            });
+        }
         match listing.id.as_str() {
             "hot" => Self::fetch_hot_updates(page),
-            other => Err(ito_rs::Error::Host(format!("Unknown MangaFire listing: {}", other))),
+            "new" => api(
+                "/titles",
+                &mut [
+                    ("order[created_at]", "desc".to_owned()),
+                    ("page", page.to_string()),
+                    ("limit", PAGE_LIMIT.to_string()),
+                ],
+            )
+            .map(page_from_api),
+            other => Err(ito_rs::Error::Host(format!(
+                "Unknown MangaFire listing: {}",
+                other
+            ))),
         }
     }
 
-    fn get_search_manga_list(query: &str, page: i32, _filters: Vec<FilterItem>) -> Result<PageResult> {
-        let mut params = vec![("page", page.to_string()), ("limit", PAGE_LIMIT.to_string())];
-        if !query.is_empty() {
-            params.push(("keyword", query.to_string()));
-        }
-        let response: ApiResponse<ApiManga> = api("/titles", &mut params)?;
+    fn get_search_manga_list(
+        query: &str,
+        page: i32,
+        filters: Vec<FilterItem>,
+    ) -> Result<PageResult> {
+        let mut params = search::params(query, page, filters)?;
+        let mut borrowed: Vec<(&str, String)> = params
+            .iter_mut()
+            .map(|(key, value)| (key.as_str(), std::mem::take(value)))
+            .collect();
+        let response: ApiResponse<ApiManga> = api("/titles", &mut borrowed)?;
         Ok(page_from_api(response))
     }
 
-    fn get_manga_update(mut manga: Manga, needs_details: bool, needs_chapters: bool) -> Result<Manga> {
+    fn get_manga_update(
+        mut manga: Manga,
+        needs_details: bool,
+        needs_chapters: bool,
+    ) -> Result<Manga> {
         let hid = manga.key.clone();
 
         if needs_details {
             let details: ApiDetailsResponse = api(&format!("/titles/{}", hid), &mut [])?;
-            let d = details.data;
-            manga.title = d.title;
-            manga.cover = d.poster.and_then(|p| p.large.or(p.medium).or(p.small));
-            manga.description = d.synopsis_html.as_deref().map(strip_tags);
-            manga.authors = d
-                .authors
-                .map(|a| a.into_iter().map(|e| e.title).collect::<Vec<_>>())
-                .filter(|a| !a.is_empty());
-            let mut tags: Vec<String> = Vec::new();
-            for entity in d.genres.unwrap_or_default().into_iter().chain(d.themes.unwrap_or_default()) {
-                tags.push(entity.title);
-            }
-            manga.tags = if tags.is_empty() { None } else { Some(tags) };
-            manga.status = status_for(d.status.as_deref());
-            manga.viewer = viewer_for_type(d.manga_type.as_deref());
-            manga.url = Some(format!("{}/title/{}", BASE_URL, hid));
+            apply_details(&mut manga, details.data);
         }
 
         if needs_chapters {
@@ -503,7 +650,10 @@ impl MangaProvider for MangaFire {
                 content: PageContent::Url(page.url),
                 has_description: false,
                 description: None,
-                headers: Some(HashMap::from([("Referer".to_string(), format!("{}/", BASE_URL))])),
+                headers: Some(HashMap::from([(
+                    "Referer".to_string(),
+                    format!("{}/", BASE_URL),
+                )])),
             })
             .collect())
     }
@@ -527,6 +677,58 @@ mod tests {
         append_chapters_from_api(&mut chapters, "pwpz9", "en", response.items);
         let keys: Vec<&str> = chapters.iter().map(|c| c.key.as_str()).collect();
         assert_eq!(keys, ["8537216", "8537215", "8537217"]);
+    }
+
+    #[test]
+    fn live_details_preserve_artist_status_and_content_rating() {
+        let details: super::ApiDetailsResponse =
+            serde_json::from_str(include_str!("../fixtures/details.json")).unwrap();
+        let entries: super::ApiResponse<super::ApiManga> =
+            serde_json::from_str(include_str!("../fixtures/top.json")).unwrap();
+        let mut manga = super::manga_from_api(entries.items.into_iter().next().unwrap());
+        super::apply_details(&mut manga, details.data);
+        assert!(matches!(manga.status, super::Status::Completed));
+        assert!(matches!(manga.content_rating, super::ContentRating::Nsfw));
+        assert_eq!(manga.artist.as_deref(), Some("D.P"));
+        assert_eq!(manga.authors.as_ref().unwrap(), &["Yamaguchi Mikoto"]);
+        assert!(
+            manga
+                .tags
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|tag| tag == "Shounen")
+        );
+        assert!(
+            manga
+                .cover
+                .as_ref()
+                .unwrap()
+                .ends_with("b766c9c58fa29e4c7d1697cbe4377f45.webp")
+        );
+    }
+
+    #[test]
+    fn synopsis_keeps_paragraphs_and_decodes_entities() {
+        // Saved from the One Piece details response: entities and `<br>` pairs.
+        let html = "is set to be executed by the &quot;Pirate King,&quot; &amp; more.  <br>\n  <br>\nTwenty-two years later <b>Luffy</b> &#8217;s &lt;tale&gt; AT&T";
+        assert_eq!(
+            super::strip_tags(html),
+            "is set to be executed by the \"Pirate King,\" & more.\n\nTwenty-two years later Luffy \u{2019}s <tale> AT&T"
+        );
+        assert_eq!(super::strip_tags("<p>One</p><p>Two"), "One\n\nTwo");
+    }
+
+    #[test]
+    fn live_chapter_timestamps_are_epoch_seconds() {
+        let response: ApiResponse<ApiChapter> =
+            serde_json::from_str(include_str!("../fixtures/chapters.json")).unwrap();
+        let mut chapters = Vec::new();
+        append_chapters_from_api(&mut chapters, "gl3", "en", response.items);
+        assert_eq!(chapters[0].date_updated, Some(1670427637.0));
+        assert_eq!(chapters[0].title.as_deref(), Some("Love & Clover"));
+        assert_eq!(chapters[0].chapter, Some(60.0));
+        ito_rs::catalog::validate_chapters(&chapters).unwrap();
     }
 
     fn page(json: &str) -> ApiResponse<ApiChapter> {

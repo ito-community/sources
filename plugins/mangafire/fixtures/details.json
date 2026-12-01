@@ -1,0 +1,103 @@
+{
+  "data": {
+    "id": 2,
+    "hid": "gl3",
+    "slug": "gun-x-clover",
+    "title": "Gun X Clover",
+    "type": "manga",
+    "status": "finished",
+    "contentRating": "erotica",
+    "poster": {
+      "small": "https://s.mfcdn.nl/images/poster/b/76/b766c9c58fa29e4c7d1697cbe4377f45@100.webp",
+      "medium": "https://s.mfcdn.nl/images/poster/b/76/b766c9c58fa29e4c7d1697cbe4377f45@300.webp",
+      "large": "https://s.mfcdn.nl/images/poster/b/76/b766c9c58fa29e4c7d1697cbe4377f45.webp"
+    },
+    "latestChapter": 60,
+    "year": 2012,
+    "rank": 6007,
+    "chapterUpdatedAt": "3yrs ago",
+    "url": "/title/gl3-gun-x-clover",
+    "synopsisHtml": "Mikado High School trains the best students to be the best mercenary bodyguards. But Morito Hayama, a merc escort student with no rank whatsoever, is suddenly assigned to guard a person so highly valued that no escort has ever survived before. Will his subject survive the experience? Will he survive?!",
+    "altTitles": [
+      "Gun Clover",
+      "GunxClover",
+      "Пистолет и клевер",
+      "ガン×クローバー",
+      "건 x 클로버",
+      "건 클로버"
+    ],
+    "rating": 7.5,
+    "ratingCount": 4,
+    "follows": 1324,
+    "languages": [
+      "en",
+      "es",
+      "fr",
+      "pt-br"
+    ],
+    "hasVolumes": true,
+    "links": {
+      "mal": "https://myanimelist.net/manga/39281",
+      "al": "https://anilist.co/manga/69281",
+      "mu": "https://mangaupdates.com/series/e3s7gsl",
+      "md": "https://mangadex.org/title/b1ca3c5a-03f1-470f-b210-e92a60492fe5",
+      "mb": "https://mangabaka.org/9386"
+    },
+    "malId": "39281",
+    "anilistId": "69281",
+    "genres": [
+      {
+        "id": 1,
+        "title": "Action"
+      },
+      {
+        "id": 5,
+        "title": "Comedy"
+      },
+      {
+        "id": 6,
+        "title": "Drama"
+      },
+      {
+        "id": 7,
+        "title": "Ecchi"
+      },
+      {
+        "id": 26,
+        "title": "Romance"
+      },
+      {
+        "id": 268931,
+        "title": "Mature"
+      }
+    ],
+    "themes": [
+      {
+        "id": 268942,
+        "title": "Harem"
+      },
+      {
+        "id": 268959,
+        "title": "School Life"
+      }
+    ],
+    "demographics": [
+      {
+        "id": 268918,
+        "title": "Shounen"
+      }
+    ],
+    "authors": [
+      {
+        "id": 273793,
+        "title": "Yamaguchi Mikoto"
+      }
+    ],
+    "artists": [
+      {
+        "id": 277295,
+        "title": "D.P"
+      }
+    ]
+  }
+}
