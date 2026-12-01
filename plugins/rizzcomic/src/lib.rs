@@ -4,14 +4,18 @@
 //! its short autocomplete results. The icon intentionally renders the site's
 //! textual identity; it is not an official graphical logo.
 
+mod home;
+
 use std::collections::{HashMap, HashSet};
 
-use ito_rs::controls::{ChoiceOption, Control, ControlSection, OptionSource, SearchCapabilities};
+use ito_rs::catalog::MAX_ABS_NUMBER;
+use ito_rs::controls::{
+    ChoiceOption, Control, ControlSection, OptionSource, SearchCapabilities, SearchSuggestion,
+};
 use ito_rs::models::manga::{ContentRating, Manga, Status, Viewer};
 use ito_rs::models::{
-    Chapter, ContentKind, FilterItem, FilterValue, HomeComponent, HomeComponentValue, HomeLayout,
-    LinkValue, Listing, MediaEntry, MediaKind, MediaPageResult, Page, PageContent,
-    PluginImageRequest,
+    Chapter, ChapterCatalog, ContentKind, FilterItem, FilterValue, HomeLayout, LinkValue, Listing,
+    MediaEntry, MediaKind, MediaPageResult, Page, PageContent, PluginImageRequest,
 };
 use ito_rs::net::Request;
 use ito_rs::provider::SourceProvider;
@@ -27,6 +31,13 @@ const IMAGE_HOSTS: &[&str] = &[
     "https://cdn.55779955.xyz",
 ];
 const PAGE_SIZE: usize = 20;
+const TYPES: &[(&str, &str)] = &[
+    ("all", "All"),
+    ("manga", "Manga"),
+    ("manhwa", "Manhwa"),
+    ("manhua", "Manhua"),
+    ("comic", "Comic"),
+];
 
 // Keeping HTML parsing local also lets native tests exercise the actual parsers.
 trait QueryNodes {
@@ -105,7 +116,10 @@ fn access_check(html: &str) -> Result<()> {
 fn response_text(status: i32, body: Vec<u8>) -> Result<String> {
     let html = String::from_utf8(body)
         .map_err(|_| Error::Host("RizzFables returned invalid text".into()))?;
-    access_check(&html)?;
+    // JSON catalog data isn't HTML; don't build a large DOM just to check a JSON response.
+    if !html.trim_start().starts_with(['[', '{']) {
+        access_check(&html)?;
+    }
     match status {
         200..=299 => Ok(html),
         401 => Err(Error::NeedsLogin(
@@ -116,28 +130,29 @@ fn response_text(status: i32, body: Vec<u8>) -> Result<String> {
         status => Err(Error::Server(format!("RizzFables returned HTTP {status}"))),
     }
 }
-fn request(path: &str) -> Result<String> {
+fn get_request(path: &str) -> Result<Request> {
     if !path.starts_with('/') || path.starts_with("//") || path.contains("..") {
         return Err(Error::Unsupported);
     }
     let mut req = Request::get(format!("{ORIGIN}{path}"));
     req.header("Referer", REFERER);
-    let response = req.send()?;
+    Ok(req)
+}
+fn request(path: &str) -> Result<String> {
+    let response = get_request(path)?.send()?;
     response_text(response.status, response.body)
 }
-fn post_json(body: &str) -> Result<serde_json::Value> {
-    let mut req = Request::post(format!("{ORIGIN}/Index/filter_series"));
-    req.header("Referer", "https://rizzfables.com/series");
+fn form_request(path: &str, referer: &str, body: &str) -> Request {
+    let mut req = Request::post(format!("{ORIGIN}{path}"));
+    req.header("Referer", &format!("{ORIGIN}{referer}"));
     req.header("Origin", ORIGIN);
     req.header("X-Requested-With", "XMLHttpRequest");
     req.header(
         "Content-Type",
         "application/x-www-form-urlencoded; charset=UTF-8",
     );
-    let response = req.body(body.as_bytes()).send()?;
-    let text = response_text(response.status, response.body)?;
-    serde_json::from_str(&text)
-        .map_err(|_| Error::Host("RizzFables returned invalid catalog JSON".into()))
+    req.body(body.as_bytes());
+    req
 }
 fn canonical_path(url: &str) -> Option<String> {
     let path = if url.starts_with('/') {
@@ -392,10 +407,17 @@ fn catalog_search(query: &str, page: i32, filters: &[FilterItem]) -> Result<Medi
     if page < 1 {
         return Err(Error::Host("Page numbers start at one".into()));
     }
-    let mut catalog = complete_catalog(&request("/series")?)?;
-    if let Some(body) = filter_request_body(filters)? {
-        catalog = filtered_catalog(&post_json(&body)?, catalog)?;
-    }
+    let catalog = complete_catalog(&request("/series")?)?;
+    let catalog = match filter_request_body(filters)? {
+        Some(body) => {
+            let response = form_request("/Index/filter_series", "/series", &body).send()?;
+            let json = response_text(response.status, response.body)?;
+            let rows = serde_json::from_str(&json)
+                .map_err(|_| Error::Host("RizzFables returned invalid catalog JSON".into()))?;
+            filtered_catalog(&rows, catalog)?
+        }
+        None => catalog,
+    };
     paginate(catalog, query, page)
 }
 fn select_control(id: &str, title: &str, values: &[(&str, &str)], default: &str) -> Control {
@@ -410,9 +432,7 @@ fn select_control(id: &str, title: &str, values: &[(&str, &str)], default: &str)
         Some(default.to_owned()),
     )
 }
-fn search_capabilities() -> Result<SearchCapabilities> {
-    let html = request("/series")?;
-    let root = document(&html);
+fn genre_options(root: &Html) -> Result<Vec<(String, String)>> {
     let labels = root.query("label[for]")?;
     let mut genres = Vec::new();
     for input in root.query("input.genre-item")? {
@@ -427,8 +447,16 @@ fn search_capabilities() -> Result<SearchCapabilities> {
             .find(|label| attr(label, "for").as_deref() == Some(id.as_str()))
             .and_then(text)
             .unwrap_or_else(|| value.clone());
-        genres.push(ChoiceOption::new(value, label));
+        genres.push((value, label));
     }
+    Ok(genres)
+}
+fn search_capabilities() -> Result<SearchCapabilities> {
+    let root = document(&request("/series")?);
+    let genres = genre_options(&root)?
+        .into_iter()
+        .map(|(value, label)| ChoiceOption::new(value, label))
+        .collect::<Vec<_>>();
     if genres.is_empty() {
         return Err(Error::Host(
             "RizzFables genre filters were not found".into(),
@@ -437,15 +465,27 @@ fn search_capabilities() -> Result<SearchCapabilities> {
     let mut capabilities = SearchCapabilities::new();
     capabilities.flags = SearchCapabilities::BROWSE
         | SearchCapabilities::SORT_WITH_QUERY
-        | SearchCapabilities::FILTERS_WITH_QUERY;
+        | SearchCapabilities::FILTERS_WITH_QUERY
+        | SearchCapabilities::SUGGESTIONS;
+    capabilities.sort = Some(select_control(
+        "order",
+        "Order by",
+        &[
+            ("all", "Default"),
+            ("title", "A-Z"),
+            ("titlereverse", "Z-A"),
+            ("update", "Update"),
+            ("latest", "Added"),
+            ("popular", "Popular"),
+        ],
+        "all",
+    ));
     capabilities.sections.push(
         ControlSection::new("catalog", "Catalog")
-            .control(Control::multi_select(
-                "genre",
-                "Genre",
-                OptionSource::inline(genres),
-                Vec::new(),
-            ))
+            .control(
+                Control::multi_select("genre", "Genre", OptionSource::inline(genres), Vec::new())
+                    .summary("Matches any selected genre."),
+            )
             .control(select_control(
                 "status",
                 "Status",
@@ -458,33 +498,50 @@ fn search_capabilities() -> Result<SearchCapabilities> {
                 ],
                 "all",
             ))
-            .control(select_control(
-                "type",
-                "Type",
-                &[
-                    ("all", "All"),
-                    ("manga", "Manga"),
-                    ("manhwa", "Manhwa"),
-                    ("manhua", "Manhua"),
-                    ("comic", "Comic"),
-                ],
-                "all",
-            ))
-            .control(select_control(
-                "order",
-                "Order by",
-                &[
-                    ("all", "Default"),
-                    ("title", "A-Z"),
-                    ("titlereverse", "Z-A"),
-                    ("update", "Update"),
-                    ("latest", "Added"),
-                    ("popular", "Popular"),
-                ],
-                "all",
-            )),
+            .control(select_control("type", "Type", TYPES, "all")),
     );
     Ok(capabilities)
+}
+/// A suggestion's text as the host accepts it: trimmed, one to 256 bytes, and free of control
+/// characters.
+fn suggestion_text(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control))
+        .then(|| value.to_owned())
+}
+fn suggestions(query: &str, value: &serde_json::Value) -> Result<Vec<SearchSuggestion>> {
+    let rows = value
+        .as_array()
+        .ok_or_else(|| Error::Host("RizzFables search suggestions were not a list".into()))?;
+    let query = title_key(query);
+    let mut seen = HashSet::new();
+    let mut matches = rows
+        .iter()
+        .filter_map(|row| {
+            let title = row.get("title")?.as_str().and_then(suggestion_text)?;
+            let key = title_key(&title);
+            if key.is_empty() || !seen.insert(key.clone()) {
+                return None;
+            }
+            let rank = if key.starts_with(&query) { 0 } else { 1 };
+            Some((
+                rank,
+                SearchSuggestion {
+                    query: title,
+                    subtitle: row
+                        .get("type")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(suggestion_text),
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
+    matches.sort_by_key(|(rank, _)| *rank);
+    Ok(matches
+        .into_iter()
+        .take(8)
+        .map(|(_, suggestion)| suggestion)
+        .collect())
 }
 fn chapter_date(value: &str) -> Option<f64> {
     let mut parts = value.split_whitespace();
@@ -525,17 +582,25 @@ fn chapter_date(value: &str) -> Option<f64> {
         - 1;
     Some(days as f64 * 86_400.0)
 }
-fn chapters(html: &str) -> Result<Vec<Chapter>> {
+/// Chapter rows of a series page. `complete` is false when a row was skipped.
+struct ParsedChapters {
+    chapters: Vec<Chapter>,
+    complete: bool,
+}
+fn chapters(html: &str) -> Result<ParsedChapters> {
     access_check(html)?;
     let root = document(html);
     let mut out = Vec::new();
     let mut seen = HashSet::new();
+    let mut complete = true;
     for row in root.query("#chapterlist li")? {
         let Some(anchor) = row.query("a[href*='/chapter/']")?.into_iter().next() else {
+            complete = false;
             continue;
         };
         let Some(path) = attr(&anchor, "href").and_then(|url| chapter_path(&url)) else {
             // A link outside the chapter URL shape is skipped; the other rows still list.
+            complete = false;
             continue;
         };
         if !seen.insert(path.clone()) {
@@ -557,7 +622,8 @@ fn chapters(html: &str) -> Result<Vec<Chapter>> {
                     .next()?
                     .parse::<f64>()
                     .ok()
-            });
+            })
+            .filter(|number| number.is_finite() && number.abs() <= MAX_ABS_NUMBER);
         let date_updated = anchor
             .query(".chapterdate")?
             .first()
@@ -580,7 +646,7 @@ fn chapters(html: &str) -> Result<Vec<Chapter>> {
             "RizzFables chapter list was missing or empty".into(),
         ));
     }
-    Ok(out)
+    Ok(ParsedChapters { chapters: out, complete })
 }
 fn synopsis(html: &str) -> Option<String> {
     let suffix = html.split_once("var description =")?.1.trim_start();
@@ -588,10 +654,105 @@ fn synopsis(html: &str) -> Option<String> {
         .into_iter::<String>()
         .next()?
         .ok()?;
-    let value = value.replace("<br>", "\n").replace("<br />", "\n");
+    let result = plain_text(&value);
+    (!result.is_empty()).then_some(result)
+}
+fn plain_text(html: &str) -> String {
+    let value = html
+        .replace("<br>", "\n")
+        .replace("<br />", "\n")
+        .replace("<br/>", "\n")
+        .replace("</p>", "\n\n")
+        .replace("\r\n", "\n");
     let root = Html::parse_fragment(&value);
-    let result = root.root_element().text().collect::<String>();
-    (!result.trim().is_empty()).then(|| result.trim().to_owned())
+    normalize_lines(&root.root_element().text().collect::<String>())
+}
+/// Collapses each line's whitespace, joins the lines and trims the result.
+fn normalize_lines(text: &str) -> String {
+    text.lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+fn status_from(value: &str) -> Status {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "ongoing" => Status::Ongoing,
+        "completed" => Status::Completed,
+        "dropped" => Status::Cancelled,
+        "hiatus" | "season end" => Status::Hiatus,
+        _ => Status::Unknown,
+    }
+}
+fn fill_details(mut item: Manga, html: &str) -> Result<Manga> {
+    let root = document(html);
+    item.title = root
+        .query(".entry-title")?
+        .first()
+        .and_then(text)
+        .ok_or_else(|| Error::Host("RizzFables series title was missing".into()))?;
+    item.description = synopsis(html).or_else(|| {
+        root.query("#description-container, .description")
+            .ok()?
+            .first()
+            .and_then(text)
+    });
+    if let Some(alternative) = root.query(".alternative")?.first().and_then(text) {
+        let description = item.description.get_or_insert_with(String::new);
+        if !description.is_empty() {
+            description.push_str("\n\n");
+        }
+        description.push_str("Alternative titles: ");
+        description.push_str(&alternative);
+    }
+    item.cover = root
+        .query(".thumb img")?
+        .first()
+        .and_then(|node| attr(node, "src"))
+        .and_then(|url| image_url(&url));
+    let mut tags = Vec::new();
+    // The sidebar also contains unrelated series' genres.
+    for node in root.query(".info-desc .mgen a[rel='tag']")? {
+        if let Some(tag) = text(&node)
+            && !tags.contains(&tag)
+        {
+            tags.push(tag);
+        }
+    }
+    for node in root.query(".tsinfo .imptdt")? {
+        if text(&node).is_some_and(|label| label.starts_with("Type"))
+            && let Some(kind) = node.query("a")?.first().and_then(text)
+        {
+            let kind = TYPES
+                .iter()
+                .find(|(value, _)| *value == kind)
+                .map(|(_, label)| *label);
+            if let Some(kind) = kind
+                && !tags.iter().any(|tag| tag == kind)
+            {
+                tags.push(kind.into());
+            }
+        }
+    }
+    item.tags = (!tags.is_empty()).then_some(tags);
+    let status = root
+        .query(".bs-status")?
+        .first()
+        .and_then(text)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    item.status = status_from(&status);
+    for node in root.query(".tsinfo .imptdt")? {
+        let label = text(&node).unwrap_or_default();
+        let value = node.query("i")?.first().and_then(text);
+        if label.starts_with("Author") {
+            item.authors = value.map(|value| vec![value]);
+        } else if label.starts_with("Artist") {
+            item.artist = value;
+        }
+    }
+    Ok(item)
 }
 fn update(entry: MediaEntry, details: bool, units: bool) -> Result<MediaEntry> {
     let MediaEntry::Manga(mut item) = entry else {
@@ -600,58 +761,20 @@ fn update(entry: MediaEntry, details: bool, units: bool) -> Result<MediaEntry> {
     let path = media_path(&item).ok_or(Error::Unsupported)?;
     if details || units {
         let html = request(&path)?;
-        let root = document(&html);
         if details {
-            item.title = root
-                .query(".entry-title")?
-                .first()
-                .and_then(text)
-                .unwrap_or(item.title);
-            item.description = synopsis(&html).or_else(|| {
-                root.query("#description-container, .description")
-                    .ok()?
-                    .first()
-                    .and_then(text)
-            });
-            item.cover = root
-                .query(".thumb img")?
-                .first()
-                .and_then(|node| attr(node, "src"))
-                .and_then(|url| image_url(&url));
-            let mut tags = Vec::new();
-            for node in root.query("a[rel='tag']")? {
-                if let Some(tag) = text(&node)
-                    && !tags.contains(&tag)
-                {
-                    tags.push(tag);
-                }
-            }
-            item.tags = (!tags.is_empty()).then_some(tags);
-            let status = root
-                .query(".bs-status")?
-                .first()
-                .and_then(text)
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            item.status = match status.as_str() {
-                "ongoing" => Status::Ongoing,
-                "completed" => Status::Completed,
-                "dropped" => Status::Cancelled,
-                "hiatus" | "season end" => Status::Hiatus,
-                _ => Status::Unknown,
-            };
-            for node in root.query(".tsinfo .imptdt")? {
-                let label = text(&node).unwrap_or_default();
-                let value = node.query("i")?.first().and_then(text);
-                if label.starts_with("Author") {
-                    item.authors = value.map(|value| vec![value]);
-                } else if label.starts_with("Artist") {
-                    item.artist = value;
-                }
-            }
+            item = fill_details(item, &html)?;
         }
         if units {
-            item.chapters = Some(chapters(&html)?);
+            let parsed = chapters(&html)?;
+            item.chapters = Some(parsed.chapters);
+            item.catalog = Some(ChapterCatalog {
+                scope: ito_rs::models::CatalogScope::Visible,
+                completeness: if parsed.complete {
+                    ito_rs::models::CatalogCompleteness::Complete
+                } else {
+                    ito_rs::models::CatalogCompleteness::Partial
+                },
+            });
         }
     }
     Ok(MediaEntry::Manga(item))
@@ -727,46 +850,37 @@ pub struct RizzComic;
 impl SourceProvider for RizzComic {
     const KINDS: &'static [MediaKind] = &[MediaKind::Manga];
     fn get_home() -> Result<HomeLayout> {
-        let html = request("/")?;
-        let root = document(&html);
-        let mut components = Vec::new();
-        for section in root.query(".bixbox")? {
-            let Some(title) = section.query(".releases h2")?.first().and_then(text) else {
-                continue;
-            };
-            let mut entries = cards(&section)?;
-            entries.truncate(12);
-            if !entries.is_empty() {
-                let listing = (title == "Latest Comics").then(|| Listing {
-                    id: "series".into(),
-                    name: "Series".into(),
-                    kind: 0,
-                });
-                components.push(HomeComponent {
-                    title: Some(title),
-                    subtitle: None,
-                    value: HomeComponentValue::MediaScroller(entries, listing),
-                });
-            }
-        }
-        if components.is_empty() {
-            return Err(Error::Host(
-                "RizzFables home sections were not found".into(),
-            ));
-        }
-        Ok(HomeLayout { components })
+        home::home()
     }
     fn get_listing(listing: Listing, page: i32) -> Result<MediaPageResult> {
-        if listing.id != "series" {
-            return Err(Error::Unsupported);
-        }
-        catalog_search("", page, &[])
+        catalog_search("", page, &home::listing_filters(&listing.id)?)
     }
     fn get_search_capabilities(kind: Option<MediaKind>) -> Result<SearchCapabilities> {
         if kind.is_some_and(|kind| kind != MediaKind::Manga) {
             return Err(Error::Unsupported);
         }
         search_capabilities()
+    }
+    fn get_search_suggestions(
+        query: &str,
+        kind: Option<MediaKind>,
+    ) -> Result<Vec<SearchSuggestion>> {
+        if kind.is_some_and(|kind| kind != MediaKind::Manga) {
+            return Err(Error::Unsupported);
+        }
+        if query.trim().chars().count() < 2 {
+            return Ok(Vec::new());
+        }
+        let response = form_request(
+            "/Index/live_search",
+            "/",
+            &format!("search_value={}", encode(query.trim())),
+        )
+        .send()?;
+        let json = response_text(response.status, response.body)?;
+        let rows = serde_json::from_str(&json)
+            .map_err(|_| Error::Host("RizzFables returned invalid search suggestions".into()))?;
+        suggestions(query, &rows)
     }
     fn search(
         query: &str,
@@ -826,6 +940,69 @@ ito_rs::export_plugin!(RizzComic);
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn details_use_only_this_series_genres_and_preserve_the_alternative_title() {
+        let item = fill_details(
+            manga("/series/r2311170-top-tier-providence", String::new(), None),
+            include_str!("fixtures/details.html"),
+        )
+        .expect("details");
+        assert_eq!(item.title, "Top Tier Providence");
+        assert_eq!(
+            item.authors.as_deref(),
+            Some(&["Let Me Smile".to_owned()][..])
+        );
+        assert_eq!(item.artist.as_deref(), Some("Meatbag"));
+        assert_eq!(
+            item.cover.as_deref(),
+            Some("https://rizzfables.com/assets/images/ttp11.webp")
+        );
+        assert_eq!(
+            item.tags.as_deref(),
+            Some(
+                &[
+                    "Action".into(),
+                    "Adventure".into(),
+                    "Cultivation".into(),
+                    "Reincarnation".into(),
+                    "System".into(),
+                    "Xianxia".into(),
+                    "Manhua".into()
+                ][..]
+            )
+        );
+        assert!(item.description.as_deref().is_some_and(|description| {
+            description.starts_with("Being reincarnated in a cultivation world")
+                && description.ends_with("Lucky Me: I Secretly Cultivated for 1,000 Years")
+                && !description.contains("<br>")
+        }));
+    }
+    #[test]
+    fn suggestions_rank_prefixes_and_do_not_repeat_the_same_title() {
+        let rows = serde_json::json!([
+            {"title": "The Story of a Low-Rank Soldier Becoming a Monarch", "type": "manhwa"},
+            {"title": "Solo Farming In The Tower", "type": "manhwa"},
+            {"title": "Solo Farming In The Tower", "type": "manhwa"}
+        ]);
+        let results = suggestions("so", &rows).expect("suggestions");
+        assert_eq!(
+            results.iter().map(|s| s.query.as_str()).collect::<Vec<_>>(),
+            [
+                "Solo Farming In The Tower",
+                "The Story of a Low-Rank Soldier Becoming a Monarch"
+            ]
+        );
+        assert_eq!(results[0].subtitle.as_deref(), Some("manhwa"));
+        assert!(suggestions("so", &serde_json::json!({"error": true})).is_err());
+        let rows = serde_json::json!([
+            {"title": "Solo\nFarming", "type": "manhwa"},
+            {"title": "Solo Leveling", "type": "manhwa\u{7}"}
+        ]);
+        let results = suggestions("so", &rows).expect("suggestions");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].query, "Solo Leveling");
+        assert_eq!(results[0].subtitle, None);
+    }
     fn catalog(count: usize) -> Vec<MediaEntry> {
         (0..count)
             .map(|index| {
@@ -925,7 +1102,7 @@ mod tests {
     #[test]
     fn chapters_keep_fractional_zero_and_dom_order_without_inventing_locks() {
         let html = r#"<ul id="chapterlist"><li><a href="/chapter/x-chapter-7.5"><span class="chapternum">Chapter 7.5</span></a></li><li><a href="/chapter/x-chapter-0"><span class="chapternum">Chapter 0</span></a></li><li><a href="/chapter/x-chapter-0"><span class="chapternum">Chapter 0</span></a></li></ul>"#;
-        let items = chapters(html).expect("chapter list");
+        let items = chapters(html).expect("chapter list").chapters;
         assert_eq!(
             items
                 .iter()
@@ -938,7 +1115,9 @@ mod tests {
     }
     #[test]
     fn saved_series_page_yields_the_pinned_chapter_keys() {
-        let items = chapters(include_str!("fixtures/chapter_list.html")).expect("chapter list");
+        let parsed = chapters(include_str!("fixtures/chapter_list.html")).expect("chapter list");
+        assert!(parsed.complete);
+        let items = parsed.chapters;
         assert_eq!(
             items
                 .iter()
@@ -1176,9 +1355,10 @@ mod tests {
     #[test]
     fn chapter_rows_with_foreign_links_are_skipped_not_fatal() {
         let html = r#"<ul id="chapterlist"><li><a href="/chapter/x-extra"><span class="chapternum">Extra</span></a></li><li><a href="/chapter/x-chapter-2"><span class="chapternum">Chapter 2</span></a></li></ul>"#;
-        let items = chapters(html).expect("valid rows survive");
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].key, "chapter/x-chapter-2");
+        let parsed = chapters(html).expect("valid rows survive");
+        assert!(!parsed.complete, "a skipped row must leave the list partial");
+        assert_eq!(parsed.chapters.len(), 1);
+        assert_eq!(parsed.chapters[0].key, "chapter/x-chapter-2");
     }
     #[test]
     fn challenge_title_must_start_with_the_phrase() {
