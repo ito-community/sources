@@ -1,6 +1,6 @@
 [package]
 name = "atsumaru"
-version = "0.4.3"
+version = "0.5.0"
 edition = "2024"
 
 [lib]
@@ -11,6 +11,6 @@ lto = true
 opt-level = "s"
 
 [dependencies]
-ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "224e448c2fc6ce662d2e05ae8384eb01d05a1b77" }
+ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "1099ef6f47ee9d1b9eddd73ff3ae408747348e9f" }
 serde_json = "1.0.150"
 serde = { version = "1.0.228", features = ["derive"] }

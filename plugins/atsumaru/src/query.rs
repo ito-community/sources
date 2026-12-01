@@ -12,7 +12,12 @@ pub const PAGE_SIZE: usize = 24;
 const SEARCH_URL: &str = "https://atsu.moe/collections/manga/documents/search";
 const QUERY_FIELDS: &str = "title,englishTitle,otherNames,authors,acronyms";
 const RESULT_FIELDS: &str =
-    "id,title,englishTitle,authors,poster,type,medium,isAdult,mbContentRating,status";
+    "id,title,englishTitle,authors,poster,type,medium,isAdult,mbContentRating,status,mbRating";
+/// What the featured carousel shows beyond a card: summary, year, chapter count and genres.
+const FEATURED_FIELDS: &str = "id,title,englishTitle,authors,poster,type,medium,isAdult,mbContentRating,status,mbRating,synopsis,releaseYear,chapterCount,genreIds";
+const SUGGESTION_FIELDS: &str = "id,title,englishTitle,type,medium";
+/// Suggestions the site's own search box shows at most: it asks for twelve.
+const SUGGESTION_COUNT: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Medium {
@@ -152,12 +157,28 @@ pub fn id_filter<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 /// A catalog search. Without text, results follow `sort`; with text, relevance.
-pub fn search_url(text: &str, page: i32, mut filters: Vec<String>, sort: Sort) -> String {
+pub fn search_url(text: &str, page: i32, filters: Vec<String>, sort: Sort) -> String {
+    search_url_with(text, page, filters, sort, RESULT_FIELDS)
+}
+
+/// The catalog search the featured carousel reads, which also returns each title's summary,
+/// release year, chapter count and genre ids.
+pub fn featured_url(page: i32, filters: Vec<String>, sort: Sort) -> String {
+    search_url_with("", page, filters, sort, FEATURED_FIELDS)
+}
+
+fn search_url_with(
+    text: &str,
+    page: i32,
+    mut filters: Vec<String>,
+    sort: Sort,
+    fields: &str,
+) -> String {
     let text = text.trim();
     let mut pairs = vec![
         ("q", if text.is_empty() { "*" } else { text }.to_owned()),
         ("query_by", QUERY_FIELDS.to_owned()),
-        ("include_fields", RESULT_FIELDS.to_owned()),
+        ("include_fields", fields.to_owned()),
         ("page", page.max(1).to_string()),
         ("per_page", PAGE_SIZE.to_string()),
     ];
@@ -175,6 +196,22 @@ pub fn search_url(text: &str, page: i32, mut filters: Vec<String>, sort: Sort) -
     }
     pairs.push(("filter_by", filters.join(" && ")));
     with_query(SEARCH_URL, &pairs)
+}
+
+/// Title completions for text typed into the search box, as the site's own search box asks for
+/// them: a catalog search by relevance within the shown media.
+pub fn suggestion_url(text: &str, filters: &[String]) -> String {
+    with_query(
+        SEARCH_URL,
+        &[
+            ("q", text.trim().to_owned()),
+            ("query_by", QUERY_FIELDS.to_owned()),
+            ("include_fields", SUGGESTION_FIELDS.to_owned()),
+            ("page", "1".to_owned()),
+            ("per_page", SUGGESTION_COUNT.to_string()),
+            ("filter_by", filters.join(" && ")),
+        ],
+    )
 }
 
 /// A lookup of specific series, for ratings or a pasted link.
