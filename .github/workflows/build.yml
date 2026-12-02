@@ -18,11 +18,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The ito-pkg revision that packs the plugins, verifies the packages and builds the repository
-  # index: the strict-packaging release.
-  ITO_PKG_REV: e7a607a3f994fb9fa4007ece62a9606ac830fc99
+  # Use the same packer revision as the contributor guide and SDK quickstart.
+  ITO_PKG_REV: e82bdacf56e100c451b9794f355a3b339eb84bf9
   # `ito-pkg pack` (through this variable) and `ito-pkg verify` (through `--expect-abi`) fail for any
-  # plugin built for another ABI. Every plugin targets ABI 3, which Ito 1.5.0 and later run.
+  # plugin built for another ABI. The minimum app version is declared per plugin.
   ITO_EXPECTED_ABI: "3"
 
 jobs:

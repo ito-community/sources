@@ -31,11 +31,11 @@ https://ito-community.github.io/sources
 | VioletScans | manga | violetmanga.com |
 | Vortex Scans | manga | vortexscans.org |
 
-Comix requires Ito 1.4.0 or newer. It uses a verified version of the site's browser client;
+Comix requires Ito 1.5.0 or newer. It uses a verified version of the site's browser client;
 if the site changes that client, update the source package rather than bypassing its revision
 check. Site verification prompts still require user interaction.
 
-Atsumaru requires Ito 1.4.0 or newer. Hosts with rich controls show grouped source settings,
+Atsumaru requires Ito 1.5.1 or newer. Hosts with rich controls show grouped source settings,
 searchable tag and genre selection, and per-search filters and sorting. Earlier hosts keep
 the text-based settings and search preferences. Content, Discover and chapter preferences
 are saved; per-search filters on rich hosts last only for the open source screen.
@@ -43,10 +43,10 @@ The maximum content rating starts at Safe, which also narrows tracker matching; 
 if a title cannot be found. Ito has three content levels, so the site's Erotica and
 Pornographic ratings both show as NSFW.
 
-FlameComics, ManhuaPlus, NovelBin, RizzComic, Temple Scan, Thunder Scans and Vortex Scans
-require Ito 1.4.0 or newer. Paid and early-access chapters are not opened; they show as
-locked when the site marks them in its chapter list. Temple Scan loads through Ito's web
-view and may ask you to complete the site's verification.
+Temple Scan requires Ito 1.5.0 or newer. FlameComics, ManhuaPlus, NovelBin, RizzComic,
+Thunder Scans and Vortex Scans require Ito 1.5.1 or newer. Paid and early-access chapters
+are not opened; they show as locked when the site marks them in its chapter list.
+Temple Scan loads through Ito's web view and may ask you to complete the site's verification.
 
 ## Building
 
@@ -54,7 +54,8 @@ Requires Rust with the `wasm32-unknown-unknown` target and `ito-pkg`:
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install --force --git https://github.com/AtiinLabs/ito-pkg
+cargo install --locked --git https://github.com/AtiinLabs/ito-pkg \
+  --rev e82bdacf56e100c451b9794f355a3b339eb84bf9
 cd plugins/<name>
 ito-pkg pack
 ```
