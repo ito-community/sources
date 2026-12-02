@@ -31,7 +31,7 @@ Keep each pull request to one plugin where possible.
    ito-pkg new <name> -t <manga|anime|novel>
    ```
 
-   This creates `Cargo.toml` (a `cdylib` crate depending on `ito-rs`), `manifest.json`, and a `src/lib.rs` that builds as generated. Requires `ito-pkg` 0.1.4 or later; check with `ito-pkg --version`.
+   This creates `Cargo.toml` pinned to ito-rs 0.11.0 (ABI 3), a `Cargo.lock` to commit, a `manifest.json` targeting Ito 1.7.0 or newer, and a starter `src/lib.rs`. Use the packer from step 1 rather than an older installed copy.
 
 3. Edit `manifest.json`:
    - `id`: `com.<author>.<name>`. Do not keep `com.example`.
