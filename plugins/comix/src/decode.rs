@@ -1,6 +1,5 @@
 //! Decoding of sealed responses: a `{"e": "<base64>"}` body with `x-enc: 2` (spec section 3.2).
 
-use crate::key::KEY_MATERIAL;
 use base64::Engine;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
@@ -26,7 +25,7 @@ pub enum DecodeError {
 }
 
 /// Decodes the `e` text of a sealed body into the plaintext JSON bytes.
-pub fn decode(envelope: &str) -> Result<Vec<u8>, DecodeError> {
+pub fn decode(envelope: &str, material: &[u8; 1088]) -> Result<Vec<u8>, DecodeError> {
     let standard: String = envelope
         .chars()
         .map(|c| match c {
@@ -45,13 +44,14 @@ pub fn decode(envelope: &str) -> Result<Vec<u8>, DecodeError> {
     Ok(payload[2..]
         .iter()
         .enumerate()
-        .map(|(index, byte)| byte ^ KEY_MATERIAL[TABLE_START + ((index + rotation) & 1023)])
+        .map(|(index, byte)| byte ^ material[TABLE_START + ((index + rotation) & 1023)])
         .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::key_fixture::KEY_MATERIAL;
     use sha2::{Digest, Sha256};
 
     /// Sealed `GET /manga/xw6nq` body, spec section 3.2: the envelope text of the live response.
@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn live_envelope_decodes_to_its_recorded_plaintext() {
-        let plain = decode(XW6NQ_ENVELOPE).expect("live envelope decodes");
+        let plain = decode(XW6NQ_ENVELOPE, &KEY_MATERIAL).expect("live envelope decodes");
         assert_eq!(plain.len(), 1072);
         assert_eq!(
             hex(&Sha256::digest(&plain)),
@@ -75,17 +75,23 @@ mod tests {
     #[test]
     fn url_safe_alphabet_decodes_the_same_bytes() {
         let url_safe = XW6NQ_ENVELOPE.replace('+', "-").replace('/', "_");
-        assert_eq!(decode(&url_safe), decode(XW6NQ_ENVELOPE));
+        assert_eq!(
+            decode(&url_safe, &KEY_MATERIAL),
+            decode(XW6NQ_ENVELOPE, &KEY_MATERIAL)
+        );
     }
 
     #[test]
     fn payload_shorter_than_its_header_is_refused() {
         // Three bytes of payload: "AAAA" decodes to 3 bytes.
-        assert_eq!(decode("AAAA"), Err(DecodeError::TooShort));
+        assert_eq!(decode("AAAA", &KEY_MATERIAL), Err(DecodeError::TooShort));
     }
 
     #[test]
     fn text_that_is_not_base64_is_refused() {
-        assert_eq!(decode("not base64!"), Err(DecodeError::Base64));
+        assert_eq!(
+            decode("not base64!", &KEY_MATERIAL),
+            Err(DecodeError::Base64)
+        );
     }
 }
