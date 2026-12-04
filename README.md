@@ -43,10 +43,10 @@ The maximum content rating starts at Safe, which also narrows tracker matching; 
 if a title cannot be found. Ito has three content levels, so the site's Erotica and
 Pornographic ratings both show as NSFW.
 
-Temple Scan requires Ito 1.5.0 or newer. FlameComics, ManhuaPlus, NovelBin, RizzComic,
+Temple Scan requires Ito 1.8.0 or newer. FlameComics, ManhuaPlus, NovelBin, RizzComic,
 Thunder Scans and Vortex Scans require Ito 1.5.1 or newer. Paid and early-access chapters
 are not opened; they show as locked when the site marks them in its chapter list.
-Temple Scan loads through Ito's web view and may ask you to complete the site's verification.
+Temple Scan reads the site directly; if the site asks for verification, Ito shows it once.
 
 ## Building
 

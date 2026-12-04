@@ -176,12 +176,13 @@ dependencies = [
 
 [[package]]
 name = "ito-rs"
-version = "0.8.0"
-source = "git+https://github.com/AtiinLabs/ito-rs?rev=213ccaa26b7d7c3bc68f5399ba12ef8414f187a9#213ccaa26b7d7c3bc68f5399ba12ef8414f187a9"
+version = "0.13.0"
+source = "git+https://github.com/AtiinLabs/ito-rs?rev=f4d30ecc58da4d47cabf8ebef64ee18ed2c87284#f4d30ecc58da4d47cabf8ebef64ee18ed2c87284"
 dependencies = [
  "postcard",
  "serde",
  "serde_bytes",
+ "serde_json",
  "serde_repr",
 ]
 
@@ -591,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "templescan"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "ito-rs",
  "scraper",

@@ -1,7 +1,9 @@
 //! Temple Scan (templetoons.com): browse, search and read the site's public manhwa.
 //!
-//! The site is a Next.js application behind a Turnstile verification page, so every page is
-//! loaded through Ito's web view (see `web`). Its catalog is delivered whole and browsed
+//! The site is a Next.js application that sends a request without a browser's fetch metadata to
+//! a Turnstile verification page. Its pages and data are requested through the host with the
+//! browser profile the site expects (see `transport`), and a request that is still challenged is
+//! verified through the host's lease (see `verify`). Its catalog is delivered whole and browsed
 //! locally (see `catalog`); its text search is the endpoint its own search box uses (see
 //! `search`). Early-access chapters carry the site's own lock mark and are listed as locked;
 //! their pages are never requested.
@@ -21,8 +23,9 @@ mod search;
 mod site;
 mod time;
 mod tokens;
+mod transport;
 mod url;
-mod web;
+mod verify;
 
 use catalog::{Browse, Item, Order};
 use ito_rs::controls::SearchCapabilities;
@@ -34,7 +37,7 @@ use ito_rs::models::{
 use ito_rs::provider::SourceProvider;
 use ito_rs::{Error, Result};
 use models::{Listed, nsfw_flag, severity};
-use site::{Site, Web};
+use site::{Http, Site};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -277,7 +280,8 @@ impl SourceProvider for TempleScan {
     const KINDS: &'static [MediaKind] = &[MediaKind::Manga];
 
     fn get_home() -> Result<HomeLayout> {
-        home_layout::<Web>()
+        site::begin_call();
+        home_layout::<Http>()
     }
 
     fn get_search_capabilities(kind: Option<MediaKind>) -> Result<SearchCapabilities> {
@@ -288,7 +292,8 @@ impl SourceProvider for TempleScan {
     }
 
     fn get_listing(list: Listing, page: i32) -> Result<MediaPageResult> {
-        listing::<Web>(&list, page)
+        site::begin_call();
+        listing::<Http>(&list, page)
     }
 
     fn search(
@@ -297,7 +302,8 @@ impl SourceProvider for TempleScan {
         kind: Option<MediaKind>,
         filters: Vec<FilterItem>,
     ) -> Result<MediaPageResult> {
-        run_search::<Web>(query, page, kind, &filters)
+        site::begin_call();
+        run_search::<Http>(query, page, kind, &filters)
     }
 
     fn get_media_update(
@@ -305,15 +311,18 @@ impl SourceProvider for TempleScan {
         needs_details: bool,
         needs_units: bool,
     ) -> Result<MediaEntry> {
-        update::<Web>(entry, needs_details, needs_units)
+        site::begin_call();
+        update::<Http>(entry, needs_details, needs_units)
     }
 
     fn get_chapter_pages(entry: MediaEntry, chapter: Chapter) -> Result<Vec<Page>> {
-        chapter_pages::<Web>(entry, chapter)
+        site::begin_call();
+        chapter_pages::<Http>(entry, chapter)
     }
 
     fn handle_url(url: &str) -> Result<LinkValue> {
-        open_link::<Web>(url)
+        site::begin_call();
+        open_link::<Http>(url)
     }
 
     fn get_image_origins() -> Result<Vec<String>> {
@@ -337,6 +346,7 @@ mod tests {
     use crate::home::tests::home_page;
     use crate::reader::tests::{chapter_page, url as image_url};
     use crate::search::tests::body as search_body;
+    use crate::site::Reply;
     use ito_rs::models::{ContentKind, PageContent};
     use scraper::Html;
     use std::collections::HashMap;
@@ -358,15 +368,15 @@ mod tests {
                 .ok_or_else(|| Error::Net(format!("no recorded page {path}")))
         }
 
-        fn reply(path: &str) -> Result<web::Reply> {
+        fn script(path: &str) -> Result<Reply> {
+            Self::reply(path)
+        }
+
+        fn reply(path: &str) -> Result<Reply> {
             REQUESTS.with_borrow_mut(|requests| requests.push(path.to_owned()));
             ANSWERS
                 .with_borrow(|answers| answers.get(path).cloned())
-                .map(|(status, body)| web::Reply {
-                    status,
-                    url: String::new(),
-                    body,
-                })
+                .map(|(status, body)| Reply { status, body })
                 .ok_or_else(|| Error::Net(format!("no recorded answer {path}")))
         }
     }

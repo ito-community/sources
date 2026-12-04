@@ -15,9 +15,9 @@ use ito_rs::{Error, Result};
 use scraper::Html;
 use serde_json::Value;
 
-/// The most script text the reader module is searched in. The web view buffers a reply whole
-/// before the source sees it, so the SDK offers no way to bound the read; this is a sanity check
-/// after the read, refusing an oversized script before it is searched.
+/// The most script text the reader module is searched in. The host hands over a reply whole, so
+/// the SDK offers no way to bound the read; this is a sanity check after the read, refusing an
+/// oversized script before it is searched.
 const MAX_SCRIPT_BYTES: usize = 2 * 1024 * 1024;
 
 /// What a chapter page offers a reader.
@@ -201,7 +201,7 @@ fn recovered<S: Site>(reader: &Reader) -> Result<Option<Vec<String>>> {
     let Some(script) = &reader.script else {
         return Ok(None);
     };
-    let reply = S::reply(&format!("/_next/{}", script.chunk))?;
+    let reply = S::script(&format!("/_next/{}", script.chunk))?;
     match reply.status {
         200 => {}
         404 => return Ok(None),
@@ -226,8 +226,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::dom;
     use crate::flight::script;
+    use crate::site::Reply;
     use crate::tokens::{reader_script, scramble};
-    use crate::web;
     use std::cell::RefCell;
 
     /// The page chunk of the reader module in the site's current build.
@@ -321,7 +321,11 @@ pub(crate) mod tests {
             Err(Error::Net("offline".into()))
         }
 
-        fn reply(_path: &str) -> Result<web::Reply> {
+        fn script(_path: &str) -> Result<Reply> {
+            Err(Error::Net("offline".into()))
+        }
+
+        fn reply(_path: &str) -> Result<Reply> {
             Err(Error::Net("offline".into()))
         }
     }
@@ -339,16 +343,19 @@ pub(crate) mod tests {
             Err(Error::Net("no pages are served".into()))
         }
 
-        fn reply(path: &str) -> Result<web::Reply> {
+        fn script(path: &str) -> Result<Reply> {
             REQUESTS.with_borrow_mut(|requests| requests.push(path.to_owned()));
             SCRIPT_ANSWER.with_borrow(|answer| match answer {
-                Some((status, body)) => Ok(web::Reply {
+                Some((status, body)) => Ok(Reply {
                     status: *status,
-                    url: String::new(),
                     body: body.clone(),
                 }),
                 None => Err(Error::Net("no script is served".into())),
             })
+        }
+
+        fn reply(_path: &str) -> Result<Reply> {
+            Err(Error::Net("no data is served".into()))
         }
     }
 
