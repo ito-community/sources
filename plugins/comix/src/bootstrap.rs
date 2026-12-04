@@ -1,9 +1,10 @@
 //! Same-origin bootstrap discovery and bounded adaptation of supported module forms.
 
 use crate::key;
+use crate::transport::{self, Features, Pace};
 use ito_rs::html::Node;
 use ito_rs::net::{NetResponse, Request};
-use ito_rs::net_v3::{AllowanceV3, NetFailureV3, NetResponseV3, RedirectV3, RequestPolicyV3};
+use ito_rs::net_v3::{AllowanceV3, FetchKindV3, NetFailureV3, NetResponseV3};
 use ito_rs::protected::ProtectedErrorCode;
 use ito_rs::protected::{CandidateV1, ExtractionFailureV1};
 use ress::Scanner;
@@ -27,7 +28,7 @@ use url::Url;
 type ExtractionResult<T> = std::result::Result<T, ExtractionFailureV1>;
 const SOURCE_LIMIT: usize = 512 * 1024;
 
-fn approved(url: &Url) -> bool {
+pub(crate) fn approved(url: &Url) -> bool {
     url.scheme() == "https"
         && url.host_str() == Some("comix.to")
         && url.port_or_known_default() == Some(443)
@@ -378,14 +379,20 @@ fn fetch(url: &str) -> std::result::Result<NetResponseV3, ExtractError> {
         .header("Accept", "*/*")
         .header("Referer", "https://comix.to/home");
     let response = request
-        .send_profiled(RequestPolicyV3::new(
-            RedirectV3::FollowWithinSite,
-            3,
+        .send_profiled(transport::policy(
+            Features::detect()
+                .map_err(|_| ExtractError::from(ExtractionFailureV1::TransportFailed))?,
+            if url.ends_with("/home") {
+                FetchKindV3::Document
+            } else {
+                FetchKindV3::Script
+            },
             AllowanceV3 {
                 transmissions: 4,
                 rate_limit_retries: 0,
                 challenge_recoveries: 0,
             },
+            Pace::for_url(url),
         ))
         .map_err(|_| ExtractError::from(ExtractionFailureV1::TransportFailed))?;
     if let Some(failure) = response.failure {
@@ -428,8 +435,20 @@ impl ApiBudget {
             },
         }
     }
+    pub(crate) fn ensure_remaining(&self) -> ito_rs::Result<()> {
+        if self.remaining.transmissions == 0 {
+            Err(ito_rs::Error::Net("Comix request budget exhausted.".into()))
+        } else {
+            Ok(())
+        }
+    }
 
-    pub(crate) fn fetch(&mut self, url: &str) -> ito_rs::Result<NetResponse> {
+    pub(crate) fn fetch(
+        &mut self,
+        url: &str,
+        features: Features,
+        pace: Pace,
+    ) -> ito_rs::Result<NetResponse> {
         if self.remaining.transmissions == 0 {
             return Err(ito_rs::Error::Net("Comix request budget exhausted.".into()));
         }
@@ -439,25 +458,32 @@ impl ApiBudget {
             .header("X-Requested-With", "XMLHttpRequest")
             .header("X-Rt", "0")
             .header("Referer", "https://comix.to/home");
-        let response = request.send_profiled(RequestPolicyV3::new(
-            RedirectV3::FollowWithinSite,
-            3,
-            self.remaining,
-        ))?;
+        self.send(&request, features, FetchKindV3::Xhr, self.remaining, pace)
+    }
+
+    pub(crate) fn send(
+        &mut self,
+        request: &Request,
+        features: Features,
+        kind: FetchKindV3,
+        allowance: AllowanceV3,
+        pace: Pace,
+    ) -> ito_rs::Result<NetResponse> {
+        if self.remaining.transmissions == 0 {
+            return Err(ito_rs::Error::Net("Comix request budget exhausted.".into()));
+        }
+        let allowance = AllowanceV3 {
+            transmissions: allowance.transmissions.min(self.remaining.transmissions),
+            rate_limit_retries: allowance
+                .rate_limit_retries
+                .min(self.remaining.rate_limit_retries),
+            challenge_recoveries: allowance
+                .challenge_recoveries
+                .min(self.remaining.challenge_recoveries),
+        };
+        let response = request.send_profiled(transport::policy(features, kind, allowance, pace))?;
         self.consume(&response)?;
-        if response.failure.is_some() {
-            return Err(ito_rs::Error::Net("Comix request failed.".into()));
-        }
-        let final_url = Url::parse(&response.final_url)
-            .map_err(|_| ito_rs::Error::Net("Comix response origin unavailable.".into()))?;
-        if !approved(&final_url) {
-            return Err(ito_rs::Error::Net("Comix response origin refused.".into()));
-        }
-        Ok(NetResponse {
-            status: response.status,
-            headers: response.headers,
-            body: response.body,
-        })
+        transport::checked(response)
     }
 
     fn consume(&mut self, response: &NetResponseV3) -> ito_rs::Result<()> {

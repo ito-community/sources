@@ -2,15 +2,17 @@
 
 use crate::key::SigningSnapshot;
 use crate::query::Query;
+use crate::transport::{self, Features, Pace};
+use crate::verify::{self, VERIFICATION};
 use crate::{BASE_URL, decode, key, sign};
 use ito_rs::net::NetResponse;
 use ito_rs::protected::{self, ProtectedRequestV1};
 use ito_rs::{Error, Result};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::cell::RefCell;
 
 const SIGNING_REJECTED: &str = "Comix rejected the refreshed request signature.";
-const VERIFICATION: &str = "Comix needs a verification before chapters can load. Open Comix in the browser and complete its verification check, then retry.";
 const BROWSER_CHECK: &str = "Comix needs a browser check before it will respond. Open Comix in the browser and complete its verification check, then retry.";
 const NOT_FOUND: &str = "Comix has no series or chapter with that id.";
 const REJECTED_PARAMETERS: &str = "Comix rejected the request parameters.";
@@ -26,15 +28,49 @@ fn request_url(path: &str, query: &Query, snapshot: &SigningSnapshot) -> String 
 
 /// Signs and decodes each attempt against the same immutable publication.
 pub fn get<T: DeserializeOwned>(path: &str, query: &Query) -> Result<T> {
-    let mut budget = crate::bootstrap::ApiBudget::new();
+    let features = Features::detect()?;
+    let snapshot = key::acquire()?;
+    let observed = if features.verification {
+        verify::observe()?
+    } else {
+        None
+    };
+    let mut first = Some(snapshot);
+    let budget = RefCell::new(crate::bootstrap::ApiBudget::new());
     get_with(
         path,
         query,
-        key::acquire,
-        |url| budget.fetch(url),
+        || {
+            budget.borrow().ensure_remaining()?;
+            first.take().map_or_else(key::acquire, Ok)
+        },
+        |url| {
+            let pace = if path.ends_with("/chapters") {
+                transport::chapter_page_pace(features)?
+            } else {
+                Pace::Site
+            };
+            budget.borrow_mut().fetch(url, features, pace)
+        },
         |request| {
             protected::call(request).map_err(key::protected_error)?;
             Ok(())
+        },
+        || {
+            if !features.verification {
+                return Err(Error::NeedsLogin(VERIFICATION.into()));
+            }
+            budget.borrow().ensure_remaining()?;
+            match verify::acquire(observed.as_ref())? {
+                ito_rs::verification::Access::Verified(_) => Ok(()),
+                ito_rs::verification::Access::Lease(lease) => verify::run(
+                    lease,
+                    &mut verify::WafHttp::new(features, &mut budget.borrow_mut()),
+                ),
+                _ => Err(Error::Host(
+                    "Comix verification protocol unsupported.".into(),
+                )),
+            }
         },
     )
 }
@@ -45,9 +81,12 @@ fn get_with<T: DeserializeOwned>(
     mut acquire: impl FnMut() -> Result<SigningSnapshot>,
     mut send: impl FnMut(&str) -> Result<NetResponse>,
     mut invalidate: impl FnMut(&ProtectedRequestV1) -> Result<()>,
+    mut recover: impl FnMut() -> Result<()>,
 ) -> Result<T> {
     let mut snapshot = acquire()?;
-    for attempt in 0..2 {
+    let mut refreshed = false;
+    let mut verified = false;
+    loop {
         let response = send(&request_url(path, query, &snapshot))?;
         // HTML verification failures must keep their actionable existing outcome.
         if response.status == 403 && is_browser_check(&response) {
@@ -70,10 +109,19 @@ fn get_with<T: DeserializeOwned>(
                 key::RESOURCE,
                 &snapshot.publication.generation,
             ))?;
-            if attempt == 1 {
+            if refreshed {
                 return Err(Error::Host(SIGNING_REJECTED.into()));
             }
+            refreshed = true;
             snapshot = acquire()?;
+            continue;
+        }
+        if body.get("error").and_then(Value::as_str) == Some("captcha_required") {
+            if verified {
+                return Err(Error::NeedsLogin(VERIFICATION.into()));
+            }
+            verified = true;
+            recover()?;
             continue;
         }
         if !(200..300).contains(&response.status) {
@@ -96,7 +144,6 @@ fn get_with<T: DeserializeOwned>(
         }
         return Ok(result);
     }
-    Err(Error::Host(SIGNING_REJECTED.into()))
 }
 
 fn malformed() -> Error {
@@ -259,6 +306,7 @@ mod tests {
                 }
                 Ok(())
             },
+            || Err(Error::NeedsLogin(VERIFICATION.into())),
         );
         assert!(matches!(result, Err(Error::Host(_))));
         assert_eq!(acquired, 2);
@@ -290,6 +338,7 @@ mod tests {
                 }
                 Ok(())
             },
+            || Err(Error::NeedsLogin(VERIFICATION.into())),
         )
         .expect("inflight response uses old mask");
         assert_eq!(result["hid"], "xw6nq");
@@ -311,9 +360,80 @@ mod tests {
         }, |request| {
             assert!(matches!(request, ProtectedRequestV1::Invalidate { generation, reason: InvalidationReasonV1::Rejected, .. } if generation == "obsolete"));
             Ok(())
-        }).expect("refresh after obsolete rejection");
+        }, || Err(Error::NeedsLogin(VERIFICATION.into()))).expect("refresh after obsolete rejection");
         assert_eq!(value["hid"], "1");
         assert_eq!(sent, 2);
+    }
+
+    #[test]
+    fn key_and_waf_recovery_have_independent_single_use_budgets() {
+        for refusals in [
+            [
+                r#"{"code":"key_retired"}"#,
+                r#"{"error":"captcha_required"}"#,
+            ],
+            [
+                r#"{"error":"captcha_required"}"#,
+                r#"{"code":"invalid_token"}"#,
+            ],
+        ] {
+            let mut acquired = 0;
+            let mut sent = 0;
+            let mut solved = 0;
+            let value: Value = get_with(
+                "/manga/1",
+                &Query::new(),
+                || {
+                    acquired += 1;
+                    Ok(snapshot("fixture"))
+                },
+                |_| {
+                    let body = refusals.get(sent).copied();
+                    sent += 1;
+                    Ok(match body {
+                        Some(body) => response(403, &[], body),
+                        None => response(200, &[], r#"{"status":"ok","result":{"hid":"1"}}"#),
+                    })
+                },
+                |_| Ok(()),
+                || {
+                    solved += 1;
+                    Ok(())
+                },
+            )
+            .expect("both recovery orders succeed");
+            assert_eq!(value["hid"], "1");
+            assert_eq!((acquired, sent, solved), (2, 3, 1));
+        }
+    }
+
+    #[test]
+    fn repeated_captcha_and_unavailable_verification_do_not_solve_again() {
+        for available in [false, true] {
+            let mut sent = 0;
+            let mut solved = 0;
+            let result: Result<Value> = get_with(
+                "/manga/1",
+                &Query::new(),
+                || Ok(snapshot("fixture")),
+                |_| {
+                    sent += 1;
+                    Ok(response(403, &[], r#"{"error":"captcha_required"}"#))
+                },
+                |_| Ok(()),
+                || {
+                    solved += 1;
+                    if available {
+                        Ok(())
+                    } else {
+                        Err(Error::NeedsLogin(VERIFICATION.into()))
+                    }
+                },
+            );
+            assert!(matches!(result, Err(Error::NeedsLogin(_))));
+            assert_eq!(solved, 1);
+            assert_eq!(sent, if available { 2 } else { 1 });
+        }
     }
 
     #[test]
