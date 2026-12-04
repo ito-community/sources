@@ -6,9 +6,12 @@ use ito_rs::models::{FilterItem, HomeComponent, HomeComponentValue, HomeLayout, 
 use ito_rs::provider::MangaProvider;
 use std::collections::HashMap;
 mod api;
+mod bootstrap;
 mod decode;
 mod helpers;
 mod key;
+#[cfg(test)]
+mod key_fixture;
 mod models;
 mod query;
 mod settings;
@@ -268,7 +271,9 @@ impl MangaProvider for Comix {
                 let query = Query::new()
                     .int("limit", CHAPTER_PAGE_LIMIT)
                     .order("number", "desc")
-                    .int("page", page);
+                    .int("page", page)
+                    .int("v", 0)
+                    .int("w", 0);
                 // Any failed page fails the whole update: a partial chapter list is never returned.
                 let json: Paged<ComixChapter> = api::get(&chapters_path, &query)?;
                 let next = next_chapter_page(page, &json.meta, json.items.len())?;

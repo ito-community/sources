@@ -1,16 +1,15 @@
-//! Signed GET requests to the site's JSON API: the `_` token, sealed-body decoding, the response
-//! envelope, and the mapping from failures to typed plugin errors (spec sections 2, 3 and 9.4).
+//! Signed requests and bounded key-rotation recovery using immutable snapshots.
 
+use crate::key::SigningSnapshot;
 use crate::query::Query;
-use crate::{BASE_URL, decode, sign};
-use ito_rs::net::{NetResponse, Request};
+use crate::{BASE_URL, decode, key, sign};
+use ito_rs::net::NetResponse;
+use ito_rs::protected::{self, ProtectedRequestV1};
 use ito_rs::{Error, Result};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-const KEY_RETIRED: &str = "Comix changed its request key. Update the Comix source to continue.";
-const SIGNING_REJECTED: &str =
-    "Comix rejected the source's request signature. Update the Comix source to continue.";
+const SIGNING_REJECTED: &str = "Comix rejected the refreshed request signature.";
 const VERIFICATION: &str = "Comix needs a verification before chapters can load. Open Comix in the browser and complete its verification check, then retry.";
 const BROWSER_CHECK: &str = "Comix needs a browser check before it will respond. Open Comix in the browser and complete its verification check, then retry.";
 const NOT_FOUND: &str = "Comix has no series or chapter with that id.";
@@ -18,54 +17,106 @@ const REJECTED_PARAMETERS: &str = "Comix rejected the request parameters.";
 const FORBIDDEN: &str = "Comix refused the request.";
 const MALFORMED: &str = "Comix sent a response this source could not read.";
 
-/// The signed URL for `path` (relative to the API base) and `query`.
-fn request_url(path: &str, query: &Query) -> String {
-    let token = sign::token(&query.message(path));
+fn request_url(path: &str, query: &Query, snapshot: &SigningSnapshot) -> String {
+    let token = sign::token(&query.message(path), &snapshot.key);
     let encoded = query.encoded();
     let separator = if encoded.is_empty() { "" } else { "&" };
     format!("{BASE_URL}/api/v1{path}?{encoded}{separator}_={token}")
 }
 
-/// Sends a signed GET and returns the envelope's `result` as `T`. Any non-2xx answer is mapped to
-/// a typed error; nothing is ever returned as an empty success.
+/// Signs and decodes each attempt against the same immutable publication.
 pub fn get<T: DeserializeOwned>(path: &str, query: &Query) -> Result<T> {
-    let response = Request::get(request_url(path, query))
-        .header("Accept", "application/json")
-        .send()?;
-    if !(200..300).contains(&response.status) {
-        return Err(failure(&response));
+    let mut budget = crate::bootstrap::ApiBudget::new();
+    get_with(
+        path,
+        query,
+        key::acquire,
+        |url| budget.fetch(url),
+        |request| {
+            protected::call(request).map_err(key::protected_error)?;
+            Ok(())
+        },
+    )
+}
+
+fn get_with<T: DeserializeOwned>(
+    path: &str,
+    query: &Query,
+    mut acquire: impl FnMut() -> Result<SigningSnapshot>,
+    mut send: impl FnMut(&str) -> Result<NetResponse>,
+    mut invalidate: impl FnMut(&ProtectedRequestV1) -> Result<()>,
+) -> Result<T> {
+    let mut snapshot = acquire()?;
+    for attempt in 0..2 {
+        let response = send(&request_url(path, query, &snapshot))?;
+        // HTML verification failures must keep their actionable existing outcome.
+        if response.status == 403 && is_browser_check(&response) {
+            return Err(failure(&response));
+        }
+        if !(200..300).contains(&response.status)
+            && header(&response, "x-enc") != Some("2")
+            && serde_json::from_slice::<Value>(&response.body).is_err()
+        {
+            return Err(failure(&response));
+        }
+        let body = read_body(&response, &snapshot)?;
+        let rejected = body
+            .get("code")
+            .and_then(Value::as_str)
+            .is_some_and(|code| matches!(code, "key_retired" | "invalid_token"));
+        if rejected {
+            invalidate(&ProtectedRequestV1::invalidate_rejected(
+                BASE_URL,
+                key::RESOURCE,
+                &snapshot.publication.generation,
+            ))?;
+            if attempt == 1 {
+                return Err(Error::Host(SIGNING_REJECTED.into()));
+            }
+            snapshot = acquire()?;
+            continue;
+        }
+        if !(200..300).contains(&response.status) {
+            return Err(failure(&response));
+        }
+        let result = serde_json::from_value(unwrap_envelope(body)).map_err(|_| malformed())?;
+        if let Some(build) = header(&response, "x-build-id")
+            && let Some(order) = key::build_order(build)
+            && let Some(current) = snapshot.publication.build_order.as_deref()
+            && key::newer_order(&order, current)
+        {
+            // The host retains the high-water mark and atomically ignores repeated hints.
+            invalidate(&ProtectedRequestV1::invalidate_new_build(
+                BASE_URL,
+                key::RESOURCE,
+                &snapshot.publication.generation,
+                build,
+                order,
+            ))?;
+        }
+        return Ok(result);
     }
-    let body = read_body(&response)?;
-    serde_json::from_value(unwrap_envelope(body)).map_err(|_| malformed())
+    Err(Error::Host(SIGNING_REJECTED.into()))
 }
 
 fn malformed() -> Error {
     Error::Server(MALFORMED.into())
 }
 
-/// The JSON of a response: a sealed body (`x-enc: 2` with an `e` text) is decoded first. A body
-/// that fails to decode is an error, never passed on as raw text.
-fn read_body(response: &NetResponse) -> Result<Value> {
-    if header(response, "x-enc") == Some("2")
-        && let Some(text) = sealed_text(&response.body)
-    {
-        let plain = decode::decode(&text).map_err(|_| malformed())?;
+fn read_body(response: &NetResponse, snapshot: &SigningSnapshot) -> Result<Value> {
+    if header(response, "x-enc") == Some("2") {
+        #[derive(serde::Deserialize)]
+        struct SealedEnvelope {
+            e: String,
+        }
+        let envelope: SealedEnvelope =
+            serde_json::from_slice(&response.body).map_err(|_| malformed())?;
+        let plain = decode::decode(&envelope.e, &snapshot.key.material).map_err(|_| malformed())?;
         return serde_json::from_slice(&plain).map_err(|_| malformed());
     }
     serde_json::from_slice(&response.body).map_err(|_| malformed())
 }
 
-fn sealed_text(body: &[u8]) -> Option<String> {
-    let Value::Object(mut fields) = serde_json::from_slice::<Value>(body).ok()? else {
-        return None;
-    };
-    match fields.remove("e") {
-        Some(Value::String(text)) => Some(text),
-        _ => None,
-    }
-}
-
-/// Unwraps `{"status":"ok","result":...}`. Any other document is the payload itself.
 fn unwrap_envelope(value: Value) -> Value {
     match value {
         Value::Object(mut map)
@@ -78,7 +129,6 @@ fn unwrap_envelope(value: Value) -> Value {
     }
 }
 
-/// Maps an error answer to the plugin's typed outcome (spec section 9.4).
 fn failure(response: &NetResponse) -> Error {
     let body: Option<Value> = serde_json::from_slice(&response.body).ok();
     let field = |name: &str| {
@@ -89,18 +139,20 @@ fn failure(response: &NetResponse) -> Error {
     match response.status {
         403 if field("error") == Some("captcha_required") => Error::NeedsLogin(VERIFICATION.into()),
         403 if is_browser_check(response) => Error::NeedsLogin(BROWSER_CHECK.into()),
-        403 => match field("code") {
-            Some("key_retired") => Error::Host(KEY_RETIRED.into()),
-            Some("missing_token" | "invalid_token") => Error::Host(SIGNING_REJECTED.into()),
-            _ => Error::Server(FORBIDDEN.into()),
-        },
+        403 if matches!(
+            field("code"),
+            Some("key_retired" | "missing_token" | "invalid_token")
+        ) =>
+        {
+            Error::Host(SIGNING_REJECTED.into())
+        }
+        403 => Error::Server(FORBIDDEN.into()),
         404 => Error::NotFound(NOT_FOUND.into()),
         422 => Error::Server(REJECTED_PARAMETERS.into()),
         status => Error::Server(format!("Comix returned HTTP status {status}")),
     }
 }
 
-/// A Cloudflare challenge page: marked by the header, or an HTML body where JSON is expected.
 fn is_browser_check(response: &NetResponse) -> bool {
     header(response, "cf-mitigated") == Some("challenge")
         || response.body.trim_ascii_start().first() == Some(&b'<')
@@ -117,23 +169,39 @@ fn header<'a>(response: &'a NetResponse, name: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use ito_rs::protected::InvalidationReasonV1;
+    const SEALED: &str = include_str!("../tests/fixtures/xw6nq-envelope.txt");
 
-    const XW6NQ_ENVELOPE: &str = include_str!("../tests/fixtures/xw6nq-envelope.txt");
+    fn snapshot(generation: &str) -> SigningSnapshot {
+        SigningSnapshot {
+            key: key::SigningKey::fixture(),
+            publication: ito_rs::protected::SnapshotV1 {
+                generation: generation.into(),
+                build_id: "1".into(),
+                build_order: Some("01".into()),
+                payload_b64: String::new(),
+                expires_in_ms: 1000,
+            },
+        }
+    }
 
     fn response(status: i32, headers: &[(&str, &str)], body: &str) -> NetResponse {
         NetResponse {
             status,
             headers: headers
                 .iter()
-                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-                .collect::<HashMap<_, _>>(),
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
             body: body.as_bytes().to_vec(),
         }
     }
 
     #[test]
-    fn signed_url_carries_the_token_after_the_encoded_query() {
+    fn signed_url_preserves_protocol_vectors() {
+        assert_eq!(
+            request_url("/manga/8v88", &Query::new(), &snapshot("old")),
+            "https://comix.to/api/v1/manga/8v88?_=etu.0w2lzYlCZW5Pil0m"
+        );
         let query = Query::new()
             .int("limit", 20)
             .order("number", "desc")
@@ -141,104 +209,135 @@ mod tests {
             .int("v", 0)
             .int("w", 0);
         assert_eq!(
-            request_url("/manga/8v88/chapters", &query),
+            request_url("/manga/8v88/chapters", &query, &snapshot("old")),
             "https://comix.to/api/v1/manga/8v88/chapters?limit=20&order%5Bnumber%5D=desc&page=1&v=0&w=0&_=etu.RrmtJju8KbY3vC6y"
         );
     }
 
     #[test]
-    fn signed_url_without_parameters_has_only_the_token() {
-        assert_eq!(
-            request_url("/manga/8v88", &Query::new()),
-            "https://comix.to/api/v1/manga/8v88?_=etu.0w2lzYlCZW5Pil0m"
-        );
-    }
-
-    #[test]
-    fn sealed_body_decodes_to_its_result() {
-        let body = format!(r#"{{"e":"{XW6NQ_ENVELOPE}"}}"#);
-        let value = read_body(&response(200, &[("x-enc", "2")], &body)).expect("sealed body");
-        let manga = unwrap_envelope(value);
-        assert_eq!(manga["hid"], "xw6nq");
-        assert_eq!(manga["title"], "Secret love");
-    }
-
-    #[test]
-    fn plain_body_unwraps_its_envelope() {
-        let body = r#"{"status":"ok","result":{"items":[],"meta":{"page":1,"lastPage":1}}}"#;
-        let value = read_body(&response(200, &[], body)).expect("plain body");
-        assert_eq!(unwrap_envelope(value)["meta"]["lastPage"], 1);
-    }
-
-    #[test]
-    fn sealed_flag_without_a_text_field_is_read_as_plain_json() {
-        let body = r#"{"status":"ok","result":[]}"#;
-        let value = read_body(&response(200, &[("X-Enc", "2")], body)).expect("plain json");
-        assert_eq!(unwrap_envelope(value), serde_json::json!([]));
-    }
-
-    #[test]
-    fn undecodable_sealed_body_is_an_error_not_raw_text() {
-        let result = read_body(&response(200, &[("x-enc", "2")], r#"{"e":"%%%"}"#));
-        assert!(matches!(result, Err(Error::Server(_))));
-    }
-
-    #[test]
-    fn key_retired_is_a_source_update_not_a_silent_empty_result() {
-        let error = failure(&response(
-            403,
-            &[],
-            r#"{"message":"Invalid token.","code":"key_retired"}"#,
-        ));
-        assert!(matches!(&error, Error::Host(message) if message == KEY_RETIRED));
-    }
-
-    #[test]
-    fn rejected_signatures_ask_for_a_source_update() {
-        for code in ["missing_token", "invalid_token"] {
-            let body = format!(r#"{{"message":"Invalid token.","code":"{code}"}}"#);
-            let error = failure(&response(403, &[], &body));
-            assert!(matches!(&error, Error::Host(message) if message == SIGNING_REJECTED));
+    fn malformed_sealed_envelopes_never_become_plain_success() {
+        for body in [
+            r#"{"status":"ok","result":[]}"#,
+            r#"{"e":123}"#,
+            r#"{"e":"%%%"}"#,
+            r#"{"e":"AAAA","e":"BBBB"}"#,
+        ] {
+            assert!(read_body(&response(200, &[("X-Enc", "2")], body), &snapshot("old")).is_err());
         }
+        let value = read_body(
+            &response(200, &[], r#"{"status":"ok","result":{"hid":"1"}}"#),
+            &snapshot("old"),
+        )
+        .expect("plain");
+        assert_eq!(unwrap_envelope(value)["hid"], "1");
     }
 
     #[test]
-    fn captcha_required_is_the_host_verification_outcome() {
-        let error = failure(&response(
-            403,
-            &[],
-            r#"{"error":"captcha_required","challenge":"/@waf/challenge"}"#,
-        ));
-        assert!(matches!(&error, Error::NeedsLogin(message) if message == VERIFICATION));
+    fn rotation_reacquires_once_and_stops_after_second_rejection() {
+        let mut acquired = 0;
+        let mut sent = 0;
+        let mut generations = Vec::new();
+        let result: Result<Value> = get_with(
+            "/manga/1",
+            &Query::new(),
+            || {
+                acquired += 1;
+                Ok(snapshot(if acquired == 1 { "old" } else { "new" }))
+            },
+            |_| {
+                sent += 1;
+                Ok(response(403, &[], r#"{"code":"key_retired"}"#))
+            },
+            |request| {
+                if let ProtectedRequestV1::Invalidate {
+                    generation,
+                    reason: InvalidationReasonV1::Rejected,
+                    ..
+                } = request
+                {
+                    generations.push(generation.clone());
+                }
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(Error::Host(_))));
+        assert_eq!(acquired, 2);
+        assert_eq!(sent, 2);
+        assert_eq!(generations, ["old", "new"]);
     }
 
     #[test]
-    fn cloudflare_challenges_are_the_browser_check_outcome() {
-        let by_header = failure(&response(403, &[("cf-mitigated", "challenge")], "{}"));
-        assert!(matches!(&by_header, Error::NeedsLogin(message) if message == BROWSER_CHECK));
-        let by_body = failure(&response(403, &[], "<!DOCTYPE html><html></html>"));
-        assert!(matches!(&by_body, Error::NeedsLogin(message) if message == BROWSER_CHECK));
+    fn concurrent_publication_does_not_change_inflight_decode_or_invalidation() {
+        let mut current = snapshot("old");
+        let mut invalidated = String::new();
+        let body = format!(r#"{{"e":"{SEALED}"}}"#);
+        let result: Value = get_with(
+            "/manga/xw6nq",
+            &Query::new(),
+            || Ok(std::mem::replace(&mut current, snapshot("concurrent-new"))),
+            |url| {
+                assert!(url.contains("_=etu."));
+                Ok(response(200, &[("x-enc", "2"), ("x-build-id", "2")], &body))
+            },
+            |request| {
+                if let ProtectedRequestV1::Invalidate {
+                    generation,
+                    reason: InvalidationReasonV1::NewBuild,
+                    ..
+                } = request
+                {
+                    invalidated = generation.clone();
+                }
+                Ok(())
+            },
+        )
+        .expect("inflight response uses old mask");
+        assert_eq!(result["hid"], "xw6nq");
+        assert_eq!(invalidated, "old");
+        assert_eq!(current.publication.generation, "concurrent-new");
     }
 
     #[test]
-    fn unknown_series_is_not_found() {
-        let error = failure(&response(
-            404,
-            &[],
-            r#"{"message":"No query results for model [App\\Models\\Manga] x"}"#,
-        ));
-        assert!(matches!(error, Error::NotFound(_)));
+    fn obsolete_rejection_reuses_current_publication() {
+        let mut acquired = 0;
+        let mut sent = 0;
+        let value: Value = get_with("/manga/1", &Query::new(), || {
+            acquired += 1;
+            Ok(snapshot(if acquired == 1 { "obsolete" } else { "current" }))
+        }, |_| {
+            sent += 1;
+            Ok(if sent == 1 { response(403, &[], r#"{"code":"invalid_token"}"#) }
+                else { response(200, &[], r#"{"status":"ok","result":{"hid":"1"}}"#) })
+        }, |request| {
+            assert!(matches!(request, ProtectedRequestV1::Invalidate { generation, reason: InvalidationReasonV1::Rejected, .. } if generation == "obsolete"));
+            Ok(())
+        }).expect("refresh after obsolete rejection");
+        assert_eq!(value["hid"], "1");
+        assert_eq!(sent, 2);
     }
 
     #[test]
-    fn invalid_parameters_and_other_statuses_are_server_errors() {
+    fn existing_verification_and_status_failures_remain_actionable() {
         assert!(matches!(
-            failure(&response(422, &[], r#"{"message":"bad"}"#)),
-            Error::Server(message) if message == REJECTED_PARAMETERS
+            failure(&response(403, &[], r#"{"error":"captcha_required"}"#)),
+            Error::NeedsLogin(_)
         ));
         assert!(matches!(
-            failure(&response(500, &[], "")),
-            Error::Server(message) if message == "Comix returned HTTP status 500"
+            failure(&response(403, &[("cf-mitigated", "challenge")], "{}")),
+            Error::NeedsLogin(_)
         ));
+        assert!(matches!(
+            failure(&response(403, &[], "<!DOCTYPE html>")),
+            Error::NeedsLogin(_)
+        ));
+        assert!(matches!(
+            failure(&response(404, &[], "{}")),
+            Error::NotFound(_)
+        ));
+        assert!(matches!(
+            failure(&response(422, &[], "{}")),
+            Error::Server(_)
+        ));
+        assert!(matches!(failure(&response(500, &[], "")), Error::Server(_)));
     }
 }

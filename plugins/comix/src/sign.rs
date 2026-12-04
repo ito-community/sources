@@ -4,7 +4,7 @@
 //! after compressing the inner and outer pad blocks. The raw key is never present, so the MAC is
 //! computed by resuming SHA-256 from each state.
 
-use crate::key::{KEY_ID, KEY_MATERIAL};
+use crate::key::SigningKey;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::compress256;
@@ -18,18 +18,19 @@ const TAG_PREFIX_BYTES: usize = 12;
 const PAD_BLOCK_BYTES: usize = 64;
 
 /// Returns the `_` token for a canonical message (see [`crate::query::Query::message`]).
-pub fn token(message: &str) -> String {
-    let tag = tag(message.as_bytes());
+pub fn token(message: &str, key: &SigningKey) -> String {
+    let tag = tag(message.as_bytes(), &key.material);
     format!(
-        "{KEY_ID}.{}",
+        "{}.{}",
+        key.kid,
         URL_SAFE_NO_PAD.encode(&tag[..TAG_PREFIX_BYTES])
     )
 }
 
 /// The full 32-byte MAC of `message`.
-fn tag(message: &[u8]) -> [u8; 32] {
-    let inner = resume_sha256(&KEY_MATERIAL[0..32], message);
-    resume_sha256(&KEY_MATERIAL[32..64], &inner)
+fn tag(message: &[u8], material: &[u8; 1088]) -> [u8; 32] {
+    let inner = resume_sha256(&material[0..32], message);
+    resume_sha256(&material[32..64], &inner)
 }
 
 /// SHA-256 continued from `state` (eight big-endian words), as if one pad block had already been
@@ -136,7 +137,7 @@ mod tests {
     fn tags_match_the_live_vectors() {
         for (message, expected_tag, _) in VECTORS {
             assert_eq!(
-                hex(&tag(message.as_bytes())),
+                hex(&tag(message.as_bytes(), &crate::key_fixture::KEY_MATERIAL)),
                 *expected_tag,
                 "message {message}"
             );
@@ -146,7 +147,11 @@ mod tests {
     #[test]
     fn tokens_match_the_live_vectors() {
         for (message, _, expected_token) in VECTORS {
-            assert_eq!(token(message), *expected_token, "message {message}");
+            assert_eq!(
+                token(message, &SigningKey::fixture()),
+                *expected_token,
+                "message {message}"
+            );
         }
     }
 }
