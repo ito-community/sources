@@ -16,6 +16,8 @@ mod models;
 mod query;
 mod settings;
 mod sign;
+mod transport;
+mod verify;
 
 use models::*;
 use query::Query;
@@ -265,8 +267,7 @@ impl MangaProvider for Comix {
             let mut page = 1;
             let mut chapter_map: HashMap<String, ComixChapter> = HashMap::new();
             let mut chapter_list: Vec<ComixChapter> = Vec::new();
-            // Pages are requested one after another and never past the last page. The SDK offers
-            // no delay between requests, so the loop cannot space them further.
+            // Keep the chapter walk sequential; the host spaces requests without a WAF pass.
             loop {
                 let query = Query::new()
                     .int("limit", CHAPTER_PAGE_LIMIT)

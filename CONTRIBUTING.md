@@ -24,7 +24,7 @@ New to Ito plugins? Start with the [plugin author quickstart](https://atiinlabs.
    ```sh
    rustup target add wasm32-unknown-unknown
    cargo install --locked --git https://github.com/AtiinLabs/ito-pkg \
-     --rev e2e3a880b303811cbb2be00d034abc24b3c6f305
+     --rev 6415bb3095aa609bcc96a88c68d3a56effc07826
    ```
 
 2. Pick a plugin name and media kind (`manga`, `anime`, or `novel`), then scaffold it:

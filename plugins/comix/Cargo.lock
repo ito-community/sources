@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "comix"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "base64",
  "ito-rs",
@@ -267,8 +267,8 @@ dependencies = [
 
 [[package]]
 name = "ito-rs"
-version = "0.12.0"
-source = "git+https://github.com/AtiinLabs/ito-rs?rev=12a7efe6f0c0ce580a498443bdb4be91730ae7c4#12a7efe6f0c0ce580a498443bdb4be91730ae7c4"
+version = "0.13.0"
+source = "git+https://github.com/AtiinLabs/ito-rs?rev=f4d30ecc58da4d47cabf8ebef64ee18ed2c87284#f4d30ecc58da4d47cabf8ebef64ee18ed2c87284"
 dependencies = [
  "postcard",
  "serde",

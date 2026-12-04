@@ -19,7 +19,7 @@ concurrency:
 
 env:
   # Use the same packer revision as the contributor guide and SDK quickstart.
-  ITO_PKG_REV: e2e3a880b303811cbb2be00d034abc24b3c6f305
+  ITO_PKG_REV: 6415bb3095aa609bcc96a88c68d3a56effc07826
   # `ito-pkg pack` (through this variable) and `ito-pkg verify` (through `--expect-abi`) fail for any
   # plugin built for another ABI. The minimum app version is declared per plugin.
   ITO_EXPECTED_ABI: "3"
