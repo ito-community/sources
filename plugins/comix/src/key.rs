@@ -100,7 +100,10 @@ pub(crate) fn candidate(
     })
 }
 
-pub(crate) fn acquire() -> Result<SigningSnapshot> {
+pub(crate) fn acquire(
+    budget: &mut crate::bootstrap::ApiBudget,
+    features: crate::transport::Features,
+) -> Result<SigningSnapshot> {
     match protected::call(&ProtectedRequestV1::capabilities()).map_err(protected_error)? {
         ProtectedValueV1::Capabilities { features }
             if features.iter().any(|f| f == "script_eval_v1")
@@ -115,7 +118,7 @@ pub(crate) fn acquire() -> Result<SigningSnapshot> {
     let publication = protected::get_or_refresh_with(
         &ProtectedRequestV1::acquire(crate::BASE_URL, RESOURCE),
         || {
-            crate::bootstrap::extract()
+            crate::bootstrap::extract(budget, features)
                 .map_err(|error| (error.reason, ProtectedError::new(error.code)))
         },
     )

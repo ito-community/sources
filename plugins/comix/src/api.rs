@@ -29,20 +29,22 @@ fn request_url(path: &str, query: &Query, snapshot: &SigningSnapshot) -> String 
 /// Signs and decodes each attempt against the same immutable publication.
 pub fn get<T: DeserializeOwned>(path: &str, query: &Query) -> Result<T> {
     let features = Features::detect()?;
-    let snapshot = key::acquire()?;
+    let budget = RefCell::new(crate::bootstrap::ApiBudget::new());
+    let snapshot = key::acquire(&mut budget.borrow_mut(), features)?;
     let observed = if features.verification {
         verify::observe()?
     } else {
         None
     };
     let mut first = Some(snapshot);
-    let budget = RefCell::new(crate::bootstrap::ApiBudget::new());
     get_with(
         path,
         query,
         || {
             budget.borrow().ensure_remaining()?;
-            first.take().map_or_else(key::acquire, Ok)
+            first
+                .take()
+                .map_or_else(|| key::acquire(&mut budget.borrow_mut(), features), Ok)
         },
         |url| {
             let pace = if path.ends_with("/chapters") {
@@ -433,6 +435,84 @@ mod tests {
             assert!(matches!(result, Err(Error::NeedsLogin(_))));
             assert_eq!(solved, 1);
             assert_eq!(sent, if available { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn cold_and_refresh_flows_stop_before_a_seventh_network_attempt() {
+        use crate::bootstrap::ApiBudget;
+        use ito_rs::net_v3::{AllowanceV3, MetaV3, NetResponseV3};
+        use std::cell::Cell;
+
+        for (cold, refusals) in [
+            (true, vec![r#"{"error":"captcha_required"}"#]),
+            (true, vec![r#"{"code":"key_retired"}"#]),
+            (
+                false,
+                vec![
+                    r#"{"code":"key_retired"}"#,
+                    r#"{"error":"captcha_required"}"#,
+                ],
+            ),
+        ] {
+            let budget = RefCell::new(ApiBudget::new());
+            let attempted = Cell::new(0);
+            let transmit = |status, body: &str| {
+                let response = budget.borrow_mut().send_with(
+                    AllowanceV3 {
+                        transmissions: 1,
+                        rate_limit_retries: 0,
+                        challenge_recoveries: 0,
+                    },
+                    |allowance| {
+                        assert_eq!(allowance.transmissions, 1);
+                        attempted.set(attempted.get() + 1);
+                        Ok(NetResponseV3 {
+                            status,
+                            headers: Default::default(),
+                            body: body.as_bytes().to_vec(),
+                            final_url: "https://comix.to/home".into(),
+                            meta: MetaV3 {
+                                transmissions: 1,
+                                rate_limit_retries_used: 0,
+                                challenge_recoveries_used: 0,
+                                redirects: 0,
+                                queue_wait_ms: 0,
+                            },
+                            failure: None,
+                        })
+                    },
+                )?;
+                transport::checked(response)
+            };
+            let mut acquisitions = 0;
+            let mut responses = refusals.into_iter();
+            let result: Result<Value> = get_with(
+                "/manga/1",
+                &Query::new(),
+                || {
+                    acquisitions += 1;
+                    // A cache miss (initial or after invalidation) fetches document/main/module.
+                    if cold || acquisitions > 1 {
+                        for _ in 0..3 {
+                            transmit(200, "")?;
+                        }
+                    }
+                    Ok(snapshot("fixture"))
+                },
+                |_| match responses.next() {
+                    Some(body) => transmit(403, body),
+                    None => transmit(200, r#"{"hid":"1"}"#),
+                },
+                |_| Ok(()),
+                || {
+                    transmit(200, "sitekey: 'fixture'")?;
+                    transmit(200, r#"{"success":true}"#)?;
+                    Ok(())
+                },
+            );
+            assert!(matches!(result, Err(Error::Net(_))));
+            assert_eq!(attempted.get(), 6);
         }
     }
 

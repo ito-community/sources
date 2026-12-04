@@ -296,9 +296,12 @@ for(const name of Object.keys(value))visit(value[name],depth+1);}
 for(const root of __ito_roots)visit(root,0);if(invalid||candidates.size!==1)return 'null';return candidates.values().next().value;})();
 "#;
 
-pub(crate) fn extract() -> std::result::Result<CandidateV1, ExtractError> {
+pub(crate) fn extract(
+    budget: &mut ApiBudget,
+    features: Features,
+) -> std::result::Result<CandidateV1, ExtractError> {
     extract_with(
-        fetch,
+        |url| fetch(url, budget, features),
         |body| {
             let nodes = Node::new(body)
                 .select("script[src]")
@@ -373,15 +376,19 @@ fn extract_with(
     key::candidate(build, &text).map_err(Into::into)
 }
 
-fn fetch(url: &str) -> std::result::Result<NetResponseV3, ExtractError> {
+fn fetch(
+    url: &str,
+    budget: &mut ApiBudget,
+    features: Features,
+) -> std::result::Result<NetResponseV3, ExtractError> {
     let mut request = Request::get(url);
     request
         .header("Accept", "*/*")
         .header("Referer", "https://comix.to/home");
-    let response = request
-        .send_profiled(transport::policy(
-            Features::detect()
-                .map_err(|_| ExtractError::from(ExtractionFailureV1::TransportFailed))?,
+    let response = budget
+        .send_raw(
+            &request,
+            features,
             if url.ends_with("/home") {
                 FetchKindV3::Document
             } else {
@@ -393,7 +400,7 @@ fn fetch(url: &str) -> std::result::Result<NetResponseV3, ExtractError> {
                 challenge_recoveries: 0,
             },
             Pace::for_url(url),
-        ))
+        )
         .map_err(|_| ExtractError::from(ExtractionFailureV1::TransportFailed))?;
     if let Some(failure) = response.failure {
         let code = match failure {
@@ -469,9 +476,29 @@ impl ApiBudget {
         allowance: AllowanceV3,
         pace: Pace,
     ) -> ito_rs::Result<NetResponse> {
-        if self.remaining.transmissions == 0 {
-            return Err(ito_rs::Error::Net("Comix request budget exhausted.".into()));
-        }
+        let response = self.send_raw(request, features, kind, allowance, pace)?;
+        transport::checked(response)
+    }
+
+    fn send_raw(
+        &mut self,
+        request: &Request,
+        features: Features,
+        kind: FetchKindV3,
+        allowance: AllowanceV3,
+        pace: Pace,
+    ) -> ito_rs::Result<NetResponseV3> {
+        self.send_with(allowance, |allowance| {
+            request.send_profiled(transport::policy(features, kind, allowance, pace))
+        })
+    }
+
+    pub(crate) fn send_with(
+        &mut self,
+        allowance: AllowanceV3,
+        send: impl FnOnce(AllowanceV3) -> ito_rs::Result<NetResponseV3>,
+    ) -> ito_rs::Result<NetResponseV3> {
+        self.ensure_remaining()?;
         let allowance = AllowanceV3 {
             transmissions: allowance.transmissions.min(self.remaining.transmissions),
             rate_limit_retries: allowance
@@ -481,9 +508,9 @@ impl ApiBudget {
                 .challenge_recoveries
                 .min(self.remaining.challenge_recoveries),
         };
-        let response = request.send_profiled(transport::policy(features, kind, allowance, pace))?;
+        let response = send(allowance)?;
         self.consume(&response)?;
-        transport::checked(response)
+        Ok(response)
     }
 
     fn consume(&mut self, response: &NetResponseV3) -> ito_rs::Result<()> {
@@ -613,6 +640,159 @@ mod tests {
                 queue_wait_ms: 0,
             },
         }
+    }
+
+    const BOOTSTRAP_ALLOWANCE: AllowanceV3 = AllowanceV3 {
+        transmissions: 4,
+        rate_limit_retries: 0,
+        challenge_recoveries: 0,
+    };
+
+    fn counted_response(
+        budget: &mut ApiBudget,
+        attempted: &std::cell::Cell<u8>,
+        response: NetResponseV3,
+        allowance: AllowanceV3,
+    ) -> ito_rs::Result<NetResponseV3> {
+        budget.send_with(allowance, |remaining| {
+            assert!(response.meta.transmissions <= remaining.transmissions);
+            attempted.set(attempted.get() + response.meta.transmissions);
+            Ok(response)
+        })
+    }
+
+    fn counted_extract(
+        budget: &mut ApiBudget,
+        attempted: &std::cell::Cell<u8>,
+        first_transmissions: u8,
+    ) -> std::result::Result<CandidateV1, ExtractError> {
+        let mut calls = 0;
+        extract_with(
+            |url| {
+                calls += 1;
+                let body = match calls {
+                    1 => "",
+                    2 => "'./apicore-a-h.js'",
+                    3 => {
+                        "import{n as x,r as y,t as z}from'./a-helper.js';const key={};export{key};"
+                    }
+                    _ => panic!("unexpected bootstrap request"),
+                };
+                let mut response = fixture_response(url, body);
+                if calls == 1 {
+                    response.meta.transmissions = first_transmissions;
+                    response.meta.redirects = first_transmissions - 1;
+                }
+                counted_response(budget, attempted, response, BOOTSTRAP_ALLOWANCE)
+                    .map_err(|_| ExtractError::from(ExtractionFailureV1::TransportFailed))
+            },
+            |_| Ok(vec!["/main-a-h.js".into()]),
+            |_| Ok(serde_json::json!({"kid":"fixture","material":vec![7;1088]}).to_string()),
+        )
+    }
+
+    #[test]
+    fn cold_bootstrap_and_waf_never_attempt_a_seventh_transmission() {
+        for first_transmissions in [1, 2] {
+            let attempted = std::cell::Cell::new(0);
+            let mut budget = ApiBudget::new();
+            counted_extract(&mut budget, &attempted, first_transmissions)
+                .unwrap_or_else(|_| panic!("cold extraction fits"));
+            // API refusal, WAF document, unsafe verify POST, then API replay. A redirect during
+            // bootstrap exhausts the budget before POST; otherwise it exhausts before replay.
+            for index in 0..4 {
+                let result = counted_response(
+                    &mut budget,
+                    &attempted,
+                    fixture_response("https://comix.to/home", ""),
+                    AllowanceV3 {
+                        transmissions: if index == 1 { 2 } else { 1 },
+                        rate_limit_retries: 0,
+                        challenge_recoveries: 0,
+                    },
+                );
+                if index < usize::from(4 - first_transmissions) {
+                    assert!(result.is_ok());
+                } else {
+                    assert!(matches!(result, Err(ito_rs::Error::Net(_))));
+                }
+                assert!(attempted.get() <= 6);
+            }
+            assert_eq!(attempted.get(), 6);
+        }
+    }
+
+    #[test]
+    fn exhausted_refresh_releases_cache_lease_without_another_transmission() {
+        use ito_rs::protected::{self, ProtectedError, ProtectedValueV1};
+        let attempted = std::cell::Cell::new(0);
+        let mut budget = ApiBudget::new();
+        counted_extract(&mut budget, &attempted, 1)
+            .unwrap_or_else(|_| panic!("initial extraction"));
+        counted_response(
+            &mut budget,
+            &attempted,
+            fixture_response(
+                "https://comix.to/api/v1/manga/1",
+                r#"{"code":"key_retired"}"#,
+            ),
+            BOOTSTRAP_ALLOWANCE,
+        )
+        .expect("signature refusal");
+        let lease = "a".repeat(32);
+        let mut released = false;
+        let result = protected::get_or_refresh(
+            || {
+                Ok(ProtectedValueV1::Lease {
+                    lease: lease.clone(),
+                    expires_in_ms: 1000,
+                })
+            },
+            || {
+                counted_extract(&mut budget, &attempted, 1)
+                    .map_err(|error| (error.reason, ProtectedError::new(error.code)))
+            },
+            |_, _| panic!("partial extraction cannot publish"),
+            |id, reason| {
+                assert_eq!(id, lease);
+                assert_eq!(reason, ExtractionFailureV1::TransportFailed);
+                released = true;
+                Ok(ProtectedValueV1::Released)
+            },
+        );
+        assert!(result.is_err());
+        assert!(released);
+        assert_eq!(attempted.get(), 6);
+        assert!(budget.ensure_remaining().is_err());
+    }
+
+    #[test]
+    fn ready_cache_hit_does_not_spend_transmissions() {
+        use ito_rs::protected::{self, ProtectedValueV1, SnapshotV1};
+        let mut budget = ApiBudget::new();
+        let attempted = std::cell::Cell::new(0);
+        let result = protected::get_or_refresh(
+            || {
+                Ok(ProtectedValueV1::Ready {
+                    snapshot: SnapshotV1 {
+                        generation: "a".repeat(32),
+                        build_id: "a".into(),
+                        build_order: Some("0a".into()),
+                        payload_b64: "e30=".into(),
+                        expires_in_ms: 1000,
+                    },
+                })
+            },
+            || {
+                counted_extract(&mut budget, &attempted, 1)
+                    .map_err(|error| (error.reason, protected::ProtectedError::new(error.code)))
+            },
+            |_, _| panic!("cache hit must not commit"),
+            |_, _| panic!("cache hit holds no lease"),
+        );
+        assert!(result.is_ok());
+        assert_eq!(budget.remaining.transmissions, 6);
+        assert_eq!(attempted.get(), 0);
     }
 
     #[test]
