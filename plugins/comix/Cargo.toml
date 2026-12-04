@@ -7,7 +7,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "7994cffb0747eff3e6b367dfd873ba2dded309d6" }
+ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "f4d30ecc58da4d47cabf8ebef64ee18ed2c87284" }
 base64 = "0.22.1"
 serde_json = "1.0.150"
 serde = { version = "1.0.228", features = ["derive"] }
