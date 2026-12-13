@@ -94,18 +94,53 @@ pub fn malformed() -> Error {
 }
 
 pub fn detail(body: &[u8]) -> Result<Series> {
-    #[derive(Deserialize)]
-    struct Detail {
-        series: Series,
+    use serde_json::value::RawValue;
+
+    fn present<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Option<&'de RawValue>, D::Error> {
+        <&RawValue>::deserialize(deserializer).map(Some)
     }
+
+    #[derive(Deserialize)]
+    struct Envelope<'a> {
+        #[serde(default, borrow, deserialize_with = "present")]
+        series: Option<&'a RawValue>,
+        #[serde(borrow)]
+        data: Option<&'a RawValue>,
+    }
+
+    #[derive(Deserialize)]
+    struct Wrapped<'a> {
+        #[serde(borrow)]
+        series: &'a RawValue,
+    }
+
+    let Envelope { series, data } = decode_detail_json(body)?;
+    // Asura serves both layouts. A present top-level series remains authoritative,
+    // even when malformed, rather than falling through to a different payload.
+    let series = match (series, data) {
+        (Some(series), _) => series,
+        (None, Some(data)) => decode_detail_json::<Wrapped>(data.get().as_bytes())?.series,
+        (None, None) => {
+            return Err(Error::Host(format!(
+                "Asura Scans series detail: missing series object{}",
+                envelope_shape(body)
+            )));
+        }
+    };
+    decode_detail_json(series.get().as_bytes())
+}
+
+fn decode_detail_json<'de, T: Deserialize<'de>>(body: &'de [u8]) -> Result<T> {
     let mut decoder = serde_json::Deserializer::from_slice(body);
-    let detail: Detail = serde_path_to_error::deserialize(&mut decoder).map_err(|error| {
+    let detail: T = serde_path_to_error::deserialize(&mut decoder).map_err(|error| {
         detail_decode_error(error.inner(), diagnostic_field(error.path()), body)
     })?;
     decoder
         .end()
         .map_err(|error| detail_decode_error(&error, "<root>", body))?;
-    Ok(detail.series)
+    Ok(detail)
 }
 
 fn detail_decode_error(error: &serde_json::Error, field: &str, body: &[u8]) -> Error {
@@ -289,8 +324,26 @@ mod tests {
         .expect_err("the API response has a different envelope")
         .to_string();
         assert!(error.contains("field=<root>, reason=missing_field"));
-        assert!(error.contains("root=object, data=object, data.slug=string, data.title=string"));
+        assert!(error.contains("root=object, slug=string, title=string"));
         assert!(!error.contains("private"));
+    }
+
+    #[test]
+    fn decodes_asura_wrapped_detail_with_typed_metadata() {
+        let body = br#"{"data":{"series":{"slug":"the-three-genius-siblings-of-wudang","title":"The Three Genius Siblings of Wudang","chapter_count":6,"genres":[{"name":"Murim"}]}}}"#;
+        let series = detail(body).expect("wrapped series detail");
+        assert_eq!(series.chapter_count, Some(6));
+        let manga = series.into_manga();
+        assert_eq!(manga.key, "the-three-genius-siblings-of-wudang");
+        assert_eq!(manga.tags, Some(vec!["Murim".into()]));
+        validate_manga(&manga).expect("valid wrapped detail");
+    }
+
+    #[test]
+    fn malformed_direct_detail_is_not_replaced_with_wrapped_detail() {
+        let body = br#"{"series":null,"data":{"series":{"slug":"other","title":"Other"}}}"#;
+        let error = detail(body).expect_err("the direct series is malformed");
+        assert!(error.to_string().contains("category=Data"));
     }
 
     #[test]
