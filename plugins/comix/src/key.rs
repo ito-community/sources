@@ -88,11 +88,29 @@ pub(crate) enum ProtectedStage {
 }
 
 pub(crate) fn protected_error(stage: ProtectedStage, error: ProtectedError) -> Error {
-    // Both fields are enums. Never print the request, response, or source material.
-    Error::Host(format!(
-        "Comix protected-source operation failed (stage={stage:?}, code={:?}).",
+    protected_error_details(stage, error, None)
+}
+
+fn protected_error_details(
+    stage: ProtectedStage,
+    error: ProtectedError,
+    extraction_reason: Option<ExtractionFailureV1>,
+) -> Error {
+    use std::fmt::Write;
+
+    // Only fixed enums and the host's retry delay, never input data.
+    let mut message = format!(
+        "Comix protected-source operation failed (stage={stage:?}, code={:?}",
         error.code()
-    ))
+    );
+    if let Some(reason) = extraction_reason {
+        let _ = write!(message, ", extraction_reason={reason:?}");
+    }
+    if let Some(delay) = error.retry_after_ms() {
+        let _ = write!(message, ", retry_after_ms={delay}");
+    }
+    message.push_str(").");
+    Error::Host(message)
 }
 
 pub(crate) fn candidate(
@@ -136,14 +154,19 @@ pub(crate) fn acquire(
             ));
         }
     }
+    let mut extraction_reason = None;
     let publication = protected::get_or_refresh_with(
         &ProtectedRequestV1::acquire(crate::BASE_URL, RESOURCE),
         || {
-            crate::bootstrap::extract(budget, features)
-                .map_err(|error| (error.reason, ProtectedError::new(error.code)))
+            crate::bootstrap::extract(budget, features).map_err(|error| {
+                extraction_reason = Some(error.reason);
+                (error.reason, ProtectedError::new(error.code))
+            })
         },
     )
-    .map_err(|error| protected_error(ProtectedStage::MaterialAcquire, error))?;
+    .map_err(|error| {
+        protected_error_details(ProtectedStage::MaterialAcquire, error, extraction_reason)
+    })?;
     let invalid = || {
         protected_error(
             ProtectedStage::MaterialValidate,
@@ -194,7 +217,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn protected_failure_reports_only_the_stage_and_typed_code() {
+    fn protected_cooldown_reports_the_host_retry_delay() {
         let error = protected_error(
             ProtectedStage::MaterialAcquire,
             ProtectedError::cooldown(12345),
@@ -204,7 +227,22 @@ mod tests {
         };
         assert_eq!(
             message,
-            "Comix protected-source operation failed (stage=MaterialAcquire, code=CacheCooldown)."
+            "Comix protected-source operation failed (stage=MaterialAcquire, code=CacheCooldown, retry_after_ms=12345)."
+        );
+    }
+
+    #[test]
+    fn initial_material_failure_reports_its_typed_extraction_reason() {
+        let Error::Host(message) = protected_error_details(
+            ProtectedStage::MaterialAcquire,
+            ProtectedError::new(ProtectedErrorCode::CandidateInvalid),
+            Some(ExtractionFailureV1::DiscoveryFailed),
+        ) else {
+            panic!("expected a host error");
+        };
+        assert_eq!(
+            message,
+            "Comix protected-source operation failed (stage=MaterialAcquire, code=CandidateInvalid, extraction_reason=DiscoveryFailed)."
         );
     }
 
