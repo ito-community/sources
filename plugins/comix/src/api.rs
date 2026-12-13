@@ -55,7 +55,9 @@ pub fn get<T: DeserializeOwned>(path: &str, query: &Query) -> Result<T> {
             budget.borrow_mut().fetch(url, features, pace)
         },
         |request| {
-            protected::call(request).map_err(key::protected_error)?;
+            protected::call(request).map_err(|error| {
+                key::protected_error(key::ProtectedStage::MaterialInvalidate, error)
+            })?;
             Ok(())
         },
         || {

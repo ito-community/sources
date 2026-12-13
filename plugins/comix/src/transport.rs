@@ -33,7 +33,8 @@ pub(crate) struct Features {
 
 impl Features {
     pub(crate) fn detect() -> Result<Self> {
-        let advertised = protected::features().map_err(key::protected_error)?;
+        let advertised = protected::features()
+            .map_err(|error| key::protected_error(key::ProtectedStage::Capabilities, error))?;
         let has = |name: &str| advertised.iter().any(|feature| feature == name);
         Ok(Self {
             pacing: has(protected::features::PACING_V1),
@@ -70,7 +71,8 @@ pub(crate) fn chapter_page_pace(features: Features) -> Result<Pace> {
     if !features.cookie_query {
         return Ok(Pace::Site);
     }
-    let passed = ito_rs::cookies::contains(BASE_URL, WAF_PASS).map_err(key::protected_error)?;
+    let passed = ito_rs::cookies::contains(BASE_URL, WAF_PASS)
+        .map_err(|error| key::protected_error(key::ProtectedStage::CookieState, error))?;
     Ok(if passed { Pace::Site } else { Pace::Walk })
 }
 
