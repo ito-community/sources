@@ -2,6 +2,7 @@
 
 use crate::key;
 use crate::transport::{self, Features, Pace};
+use crate::{BASE_URL, HOME_URL};
 use ito_rs::html::Node;
 use ito_rs::net::{NetResponse, Request};
 use ito_rs::net_v3::{AllowanceV3, FetchKindV3, NetFailureV3, NetResponseV3};
@@ -30,7 +31,7 @@ const SOURCE_LIMIT: usize = 512 * 1024;
 
 pub(crate) fn approved(url: &Url) -> bool {
     url.scheme() == "https"
-        && url.host_str() == Some("comix.to")
+        && url.host_str() == BASE_URL.strip_prefix("https://")
         && url.port_or_known_default() == Some(443)
         && url.username().is_empty()
         && url.password().is_none()
@@ -283,7 +284,7 @@ globalThis.window=globalThis;globalThis.self=globalThis;
 {let id=0;globalThis.setTimeout=globalThis.setInterval=()=>++id;globalThis.clearTimeout=globalThis.clearInterval=()=>{};}
 globalThis.addEventListener=globalThis.removeEventListener=()=>{};globalThis.dispatchEvent=()=>true;
 globalThis.navigator={userAgent:'',product:'ReactNative'};globalThis.document={addEventListener(){},removeEventListener(){},querySelector:()=>null,querySelectorAll:()=>[],createElement:()=>null,body:null,head:null,documentElement:null};
-globalThis.location={protocol:'https:',host:'comix.to',hostname:'comix.to',origin:'https://comix.to',href:'https://comix.to/',pathname:'/',search:'',hash:''};
+globalThis.location={protocol:'https:',host:'comix.li',hostname:'comix.li',origin:'https://comix.li',href:'https://comix.li/',pathname:'/',search:'',hash:''};
 const __ito_common=(initialize)=>{let module;return ()=>{if(!module){module={exports:{}};initialize(module.exports,module);__ito_roots.push(module.exports);}return module.exports;};};
 const __ito_namespace=(getters)=>{const target={};Object.defineProperty(target,'__esModule',{value:true});for(const name of Object.keys(getters))Object.defineProperty(target,name,{get:getters[name],enumerable:true});return target;};
 const __ito_interop=(value,node)=>{const target=Object.create(value==null?null:Object.getPrototypeOf(value));if(node||!value||!value.__esModule)Object.defineProperty(target,'default',{value,enumerable:true});if(value!=null)for(const name of Object.getOwnPropertyNames(value))if(!Object.prototype.hasOwnProperty.call(target,name))Object.defineProperty(target,name,{get:()=>value[name],enumerable:true});return target;};
@@ -326,7 +327,7 @@ fn extract_with(
     mut scripts: impl FnMut(&[u8]) -> ExtractionResult<Vec<String>>,
     mut evaluate: impl FnMut(&str) -> std::result::Result<String, ito_rs::script::ScriptError>,
 ) -> std::result::Result<CandidateV1, ExtractError> {
-    let document = fetch("https://comix.to/home")?;
+    let document = fetch(HOME_URL)?;
     let base = Url::parse(&document.final_url).map_err(|_| ExtractionFailureV1::DiscoveryFailed)?;
     if !approved(&base) {
         return Err(ExtractionFailureV1::DiscoveryFailed.into());
@@ -384,7 +385,7 @@ fn fetch(
     let mut request = Request::get(url);
     request
         .header("Accept", "*/*")
-        .header("Referer", "https://comix.to/home");
+        .header("Referer", HOME_URL);
     let response = budget
         .send_raw(
             &request,
@@ -464,7 +465,7 @@ impl ApiBudget {
             .header("Accept", "application/json")
             .header("X-Requested-With", "XMLHttpRequest")
             .header("X-Rt", "0")
-            .header("Referer", "https://comix.to/home");
+            .header("Referer", HOME_URL);
         self.send(&request, features, FetchKindV3::Xhr, self.remaining, pace)
     }
 
@@ -536,7 +537,7 @@ mod tests {
     use super::*;
 
     fn base() -> Url {
-        Url::parse("https://comix.to/assets/main-a-h.js").expect("fixture URL")
+        Url::parse("https://comix.li/assets/main-a-h.js").expect("fixture URL")
     }
 
     #[test]
@@ -546,9 +547,10 @@ mod tests {
             r#"const deps=['apicore-a-h.js','./apicore-a-h.js'];"#,
         )
         .expect("same resolved module");
-        assert_eq!(url.as_str(), "https://comix.to/assets/apicore-a-h.js");
+        assert_eq!(url.as_str(), "https://comix.li/assets/apicore-a-h.js");
         assert!(signing_url(&base(), r#"['apicore-a-h.js?v=1','./apicore-a-h.js?v=2']"#).is_err());
         assert!(signing_url(&base(), r#"['https://evil.test/apicore-a-h.js']"#).is_err());
+        assert!(signing_url(&base(), r#"['https://comix.to/apicore-a-h.js']"#).is_err());
     }
 
     #[test]
@@ -580,7 +582,7 @@ mod tests {
     #[test]
     fn synthetic_modules_are_discovered_and_supported_without_executing_source() {
         let main_url =
-            Url::parse("https://comix.to/assets/dist/main-x1-AAAA.js").expect("fixture URL");
+            Url::parse("https://comix.li/assets/dist/main-x1-AAAA.js").expect("fixture URL");
         let module = signing_url(
             &main_url,
             include_str!("../tests/fixtures/bootstrap-main.js"),
@@ -588,7 +590,7 @@ mod tests {
         .expect("captured main");
         assert_eq!(
             module.as_str(),
-            "https://comix.to/assets/dist/apicore-x1-BBBB.js"
+            "https://comix.li/assets/dist/apicore-x1-BBBB.js"
         );
         let adapted = program(
             include_str!("../tests/fixtures/bootstrap-apicore.js"),
@@ -607,7 +609,7 @@ mod tests {
             status: 403,
             headers: Default::default(),
             body: Vec::new(),
-            final_url: "https://comix.to/api/v1/manga/1".into(),
+            final_url: "https://comix.li/api/v1/manga/1".into(),
             failure: None,
             meta: MetaV3 {
                 transmissions: 4,
@@ -704,7 +706,7 @@ mod tests {
                 let result = counted_response(
                     &mut budget,
                     &attempted,
-                    fixture_response("https://comix.to/home", ""),
+                    fixture_response(HOME_URL, ""),
                     AllowanceV3 {
                         transmissions: if index == 1 { 2 } else { 1 },
                         rate_limit_retries: 0,
@@ -733,7 +735,7 @@ mod tests {
             &mut budget,
             &attempted,
             fixture_response(
-                "https://comix.to/api/v1/manga/1",
+                "https://comix.li/api/v1/manga/1",
                 r#"{"code":"key_retired"}"#,
             ),
             BOOTSTRAP_ALLOWANCE,
@@ -801,13 +803,13 @@ mod tests {
         let result = extract_with(|url| {
             calls += 1;
             match calls {
-                1 => Ok(fixture_response("https://comix.to/landing/home", "")),
+                1 => Ok(fixture_response("https://comix.li/landing/home", "")),
                 2 => {
-                    assert_eq!(url, "https://comix.to/landing/assets/main-a-h.js");
-                    Ok(fixture_response("https://comix.to/actual/main-a-h.js", "'./apicore-a-h.js';"))
+                    assert_eq!(url, "https://comix.li/landing/assets/main-a-h.js");
+                    Ok(fixture_response("https://comix.li/actual/main-a-h.js", "'./apicore-a-h.js';"))
                 },
                 3 => {
-                    assert_eq!(url, "https://comix.to/actual/apicore-a-h.js");
+                    assert_eq!(url, "https://comix.li/actual/apicore-a-h.js");
                     Ok(fixture_response(url, "import{n as x,r as y,t as z}from'./a-helper.js';const key={};export{key};"))
                 },
                 _ => panic!("extraction exceeded bootstrap request budget"),
@@ -835,7 +837,10 @@ mod tests {
         for final_url in [
             "",
             "https://evil.test/home",
-            "https://user:pass@comix.to/home",
+            "https://user:pass@comix.li/home",
+            "https://comix.to/home",
+            "https://comix.st/home",
+            "https://comix.ws/home",
         ] {
             let result = extract_with(
                 |_| Ok(fixture_response(final_url, "")),
@@ -873,10 +878,10 @@ mod tests {
         result: std::result::Result<String, ito_rs::script::ScriptError>,
     ) -> std::result::Result<CandidateV1, ExtractError> {
         let mut replies = std::collections::VecDeque::from([
-            fixture_response("https://comix.to/home", ""),
-            fixture_response("https://comix.to/main-a-h.js", "'./apicore-a-h.js'"),
+            fixture_response(HOME_URL, ""),
+            fixture_response("https://comix.li/main-a-h.js", "'./apicore-a-h.js'"),
             fixture_response(
-                "https://comix.to/apicore-a-h.js",
+                "https://comix.li/apicore-a-h.js",
                 "import{n as x,r as y,t as z}from'./a-helper.js';const key={};export{key};",
             ),
         ]);

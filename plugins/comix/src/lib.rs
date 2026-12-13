@@ -22,7 +22,8 @@ mod verify;
 use models::*;
 use query::Query;
 
-pub const BASE_URL: &str = "https://comix.to";
+pub const BASE_URL: &str = "https://comix.li";
+pub(crate) const HOME_URL: &str = "https://comix.li/home";
 
 /// Genres the site labels as adult: Adult (87264), Hentai (87266) and Smut (87268). Their series
 /// are almost all rated erotica or pornographic. Other genres are left to the content rating.
@@ -193,7 +194,7 @@ impl MangaProvider for Comix {
 
         match listing.id.as_str() {
             "Trending Webtoon" => {
-                // comix.to's webtoon listing: manhua and manhwa types, ordered by 90-day views.
+                // The site's webtoon listing: manhua and manhwa types, ordered by 90-day views.
                 let query = with_content_filter(
                     Query::new()
                         .list("types", &["manhua", "manhwa"])
@@ -250,6 +251,7 @@ impl MangaProvider for Comix {
             let detail: Series = api::get(&series, &Query::new())?;
             let updated: Manga = detail.into();
             manga.title = updated.title;
+            manga.url = updated.url;
             manga.cover = updated.cover;
             manga.authors = updated.authors;
             manga.artist = updated.artist;
@@ -259,6 +261,8 @@ impl MangaProvider for Comix {
             manga.content_rating = updated.content_rating;
             manga.viewer = updated.viewer;
             manga.nsfw = updated.nsfw;
+        } else if needs_chapters {
+            manga.url = Some(format!("{BASE_URL}/title/{}", manga.key));
         }
 
         if needs_chapters {

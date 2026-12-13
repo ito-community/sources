@@ -73,8 +73,44 @@ impl fmt::Debug for SigningSnapshot {
     }
 }
 
-pub(crate) fn protected_error(_: ProtectedError) -> Error {
-    Error::Host("Comix protected-source operation failed.".into())
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ProtectedStage {
+    Capabilities,
+    MaterialAcquire,
+    MaterialValidate,
+    MaterialInvalidate,
+    CookieState,
+    VerificationStatus,
+    VerificationAcquire,
+    VerificationSolve,
+    VerificationComplete,
+    VerificationFail,
+}
+
+pub(crate) fn protected_error(stage: ProtectedStage, error: ProtectedError) -> Error {
+    protected_error_details(stage, error, None)
+}
+
+fn protected_error_details(
+    stage: ProtectedStage,
+    error: ProtectedError,
+    extraction_reason: Option<ExtractionFailureV1>,
+) -> Error {
+    use std::fmt::Write;
+
+    // Only fixed enums and the host's retry delay, never input data.
+    let mut message = format!(
+        "Comix protected-source operation failed (stage={stage:?}, code={:?}",
+        error.code()
+    );
+    if let Some(reason) = extraction_reason {
+        let _ = write!(message, ", extraction_reason={reason:?}");
+    }
+    if let Some(delay) = error.retry_after_ms() {
+        let _ = write!(message, ", retry_after_ms={delay}");
+    }
+    message.push_str(").");
+    Error::Host(message)
 }
 
 pub(crate) fn candidate(
@@ -104,30 +140,43 @@ pub(crate) fn acquire(
     budget: &mut crate::bootstrap::ApiBudget,
     features: crate::transport::Features,
 ) -> Result<SigningSnapshot> {
-    match protected::call(&ProtectedRequestV1::capabilities()).map_err(protected_error)? {
+    match protected::call(&ProtectedRequestV1::capabilities())
+        .map_err(|error| protected_error(ProtectedStage::Capabilities, error))?
+    {
         ProtectedValueV1::Capabilities { features }
             if features.iter().any(|f| f == "script_eval_v1")
                 && features.iter().any(|f| f == "derived_cache_v1")
                 && features.iter().any(|f| f == "net_v3") => {}
         _ => {
-            return Err(protected_error(ProtectedError::new(
-                ProtectedErrorCode::CapabilityUnavailable,
-            )));
+            return Err(protected_error(
+                ProtectedStage::Capabilities,
+                ProtectedError::new(ProtectedErrorCode::CapabilityUnavailable),
+            ));
         }
     }
+    let mut extraction_reason = None;
     let publication = protected::get_or_refresh_with(
         &ProtectedRequestV1::acquire(crate::BASE_URL, RESOURCE),
         || {
-            crate::bootstrap::extract(budget, features)
-                .map_err(|error| (error.reason, ProtectedError::new(error.code)))
+            crate::bootstrap::extract(budget, features).map_err(|error| {
+                extraction_reason = Some(error.reason);
+                (error.reason, ProtectedError::new(error.code))
+            })
         },
     )
-    .map_err(protected_error)?;
+    .map_err(|error| {
+        protected_error_details(ProtectedStage::MaterialAcquire, error, extraction_reason)
+    })?;
+    let invalid = || {
+        protected_error(
+            ProtectedStage::MaterialValidate,
+            ProtectedError::new(ProtectedErrorCode::CandidateInvalid),
+        )
+    };
     let bytes = STANDARD
         .decode(&publication.payload_b64)
-        .map_err(|_| protected_error(ProtectedError::new(ProtectedErrorCode::CandidateInvalid)))?;
-    let key = SigningKey::parse(&bytes)
-        .map_err(|_| protected_error(ProtectedError::new(ProtectedErrorCode::CandidateInvalid)))?;
+        .map_err(|_| invalid())?;
+    let key = SigningKey::parse(&bytes).map_err(|_| invalid())?;
     Ok(SigningSnapshot { publication, key })
 }
 
@@ -166,6 +215,36 @@ pub(crate) fn newer_order(candidate: &str, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_cooldown_reports_the_host_retry_delay() {
+        let error = protected_error(
+            ProtectedStage::MaterialAcquire,
+            ProtectedError::cooldown(12345),
+        );
+        let Error::Host(message) = error else {
+            panic!("expected a host error");
+        };
+        assert_eq!(
+            message,
+            "Comix protected-source operation failed (stage=MaterialAcquire, code=CacheCooldown, retry_after_ms=12345)."
+        );
+    }
+
+    #[test]
+    fn initial_material_failure_reports_its_typed_extraction_reason() {
+        let Error::Host(message) = protected_error_details(
+            ProtectedStage::MaterialAcquire,
+            ProtectedError::new(ProtectedErrorCode::CandidateInvalid),
+            Some(ExtractionFailureV1::DiscoveryFailed),
+        ) else {
+            panic!("expected a host error");
+        };
+        assert_eq!(
+            message,
+            "Comix protected-source operation failed (stage=MaterialAcquire, code=CandidateInvalid, extraction_reason=DiscoveryFailed)."
+        );
+    }
 
     #[test]
     fn rejects_non_integral_out_of_range_and_wrong_length_material() {

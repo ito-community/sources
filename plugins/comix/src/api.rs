@@ -55,7 +55,9 @@ pub fn get<T: DeserializeOwned>(path: &str, query: &Query) -> Result<T> {
             budget.borrow_mut().fetch(url, features, pace)
         },
         |request| {
-            protected::call(request).map_err(key::protected_error)?;
+            protected::call(request).map_err(|error| {
+                key::protected_error(key::ProtectedStage::MaterialInvalidate, error)
+            })?;
             Ok(())
         },
         || {
@@ -249,7 +251,7 @@ mod tests {
     fn signed_url_preserves_protocol_vectors() {
         assert_eq!(
             request_url("/manga/8v88", &Query::new(), &snapshot("old")),
-            "https://comix.to/api/v1/manga/8v88?_=etu.0w2lzYlCZW5Pil0m"
+            "https://comix.li/api/v1/manga/8v88?_=etu.0w2lzYlCZW5Pil0m"
         );
         let query = Query::new()
             .int("limit", 20)
@@ -259,7 +261,7 @@ mod tests {
             .int("w", 0);
         assert_eq!(
             request_url("/manga/8v88/chapters", &query, &snapshot("old")),
-            "https://comix.to/api/v1/manga/8v88/chapters?limit=20&order%5Bnumber%5D=desc&page=1&v=0&w=0&_=etu.RrmtJju8KbY3vC6y"
+            "https://comix.li/api/v1/manga/8v88/chapters?limit=20&order%5Bnumber%5D=desc&page=1&v=0&w=0&_=etu.RrmtJju8KbY3vC6y"
         );
     }
 
@@ -471,7 +473,7 @@ mod tests {
                             status,
                             headers: Default::default(),
                             body: body.as_bytes().to_vec(),
-                            final_url: "https://comix.to/home".into(),
+                            final_url: crate::HOME_URL.into(),
                             meta: MetaV3 {
                                 transmissions: 1,
                                 rate_limit_retries_used: 0,

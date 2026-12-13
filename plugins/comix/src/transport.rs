@@ -1,7 +1,7 @@
 //! Host request policy for Comix traffic. Pacing and request profiles are optimisations:
 //! each is sent only when the host advertises the feature that enforces it.
 
-use crate::BASE_URL;
+use crate::{BASE_URL, HOME_URL};
 use crate::bootstrap::approved;
 use crate::key;
 use ito_rs::Result;
@@ -33,7 +33,8 @@ pub(crate) struct Features {
 
 impl Features {
     pub(crate) fn detect() -> Result<Self> {
-        let advertised = protected::features().map_err(key::protected_error)?;
+        let advertised = protected::features()
+            .map_err(|error| key::protected_error(key::ProtectedStage::Capabilities, error))?;
         let has = |name: &str| advertised.iter().any(|feature| feature == name);
         Ok(Self {
             pacing: has(protected::features::PACING_V1),
@@ -70,7 +71,8 @@ pub(crate) fn chapter_page_pace(features: Features) -> Result<Pace> {
     if !features.cookie_query {
         return Ok(Pace::Site);
     }
-    let passed = ito_rs::cookies::contains(BASE_URL, WAF_PASS).map_err(key::protected_error)?;
+    let passed = ito_rs::cookies::contains(BASE_URL, WAF_PASS)
+        .map_err(|error| key::protected_error(key::ProtectedStage::CookieState, error))?;
     Ok(if passed { Pace::Site } else { Pace::Walk })
 }
 
@@ -100,7 +102,7 @@ pub(crate) fn policy(
     }
     if features.profile {
         request_policy.fetch_kind = kind;
-        request_policy.initiator = Some(format!("{BASE_URL}/home"));
+        request_policy.initiator = Some(HOME_URL.into());
         request_policy.referrer_policy = ReferrerPolicyV3::OriginOnly;
     }
     request_policy
@@ -177,7 +179,7 @@ mod tests {
             status: 200,
             headers: Default::default(),
             body: Vec::new(),
-            final_url: "https://comix.to/api/v1/manga/1".into(),
+            final_url: "https://comix.li/api/v1/manga/1".into(),
             meta: ito_rs::net_v3::MetaV3 {
                 transmissions: 1,
                 rate_limit_retries_used: 0,
