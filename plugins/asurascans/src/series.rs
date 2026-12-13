@@ -98,9 +98,42 @@ pub fn detail(body: &[u8]) -> Result<Series> {
     struct Detail {
         series: Series,
     }
-    serde_json::from_slice::<Detail>(body)
-        .map(|detail| detail.series)
-        .map_err(|_| malformed())
+    let mut decoder = serde_json::Deserializer::from_slice(body);
+    let detail: Detail = serde_path_to_error::deserialize(&mut decoder)
+        .map_err(|error| detail_decode_error(error.inner(), diagnostic_field(error.path())))?;
+    decoder
+        .end()
+        .map_err(|error| detail_decode_error(&error, "<root>"))?;
+    Ok(detail.series)
+}
+
+fn detail_decode_error(error: &serde_json::Error, field: &str) -> Error {
+    // A rendered Serde error can contain a string from the response. Use only its
+    // classification, the position and a schema field known to this plugin.
+    Error::Host(format!(
+        "Asura Scans series detail: JSON decode failed (category={:?}, field={field}, line={}, column={})",
+        error.classify(),
+        error.line(),
+        error.column()
+    ))
+}
+
+fn diagnostic_field(path: &serde_path_to_error::Path) -> &str {
+    use serde_path_to_error::Segment;
+
+    const FIELDS: &[&str] = &[
+        "series", "slug", "title", "cover", "cover_url", "banner", "banner_url", "description",
+        "status", "type", "author", "artist", "rating", "release_year", "chapter_count",
+        "public_url", "genres", "name",
+    ];
+
+    path.iter()
+        .rev()
+        .find_map(|segment| match segment {
+            Segment::Map { key } if FIELDS.contains(&key.as_str()) => Some(key.as_str()),
+            _ => None,
+        })
+        .unwrap_or("<root>")
 }
 
 /// The API omits `has_more` when it is false and sends `data: null` for an empty result.
@@ -165,6 +198,29 @@ mod tests {
                 .contains(&"Reincarnation".into())
         );
         validate_manga(&manga).expect("valid detail");
+    }
+
+    #[test]
+    fn detail_tells_which_field_failed_without_exposing_the_received_value() {
+        let error = detail(
+            br#"{"series":{"slug":"sample","title":"Sample","rating":"redacted-response-value"}}"#,
+        )
+        .expect_err("the rating must be numeric")
+        .to_string();
+        assert!(error.contains("category=Data, field=rating"));
+        assert!(!error.contains("redacted-response-value"));
+    }
+
+    #[test]
+    fn detail_distinguishes_truncated_json_from_bad_schema_and_rejects_trailing_data() {
+        let truncated = detail(br#"{"series":"#)
+            .expect_err("partial JSON")
+            .to_string();
+        assert!(truncated.contains("category=Eof"));
+        let trailing = detail(br#"{"series":{"slug":"sample","title":"Sample"}} true"#)
+            .expect_err("trailing input")
+            .to_string();
+        assert!(trailing.contains("category=Syntax, field=<root>"));
     }
 
     #[test]
