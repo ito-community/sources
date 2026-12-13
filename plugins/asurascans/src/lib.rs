@@ -140,13 +140,18 @@ impl MangaProvider for AsuraScans {
         // Details and chapters are independent; send them together when both are requested.
         let mut responses = Request::send_all(&requests).into_iter();
         if needs_details {
-            let response = responses.next().ok_or_else(series::malformed)??;
+            let response = responses.next().ok_or_else(|| {
+                Error::Host("Asura Scans series detail: missing batch response".into())
+            })??;
             helpers::check_response(response.status, &response.body)?;
             let old_chapters = manga.chapters.take();
             let old_catalog = manga.catalog.take();
             let detail = series::detail(&response.body)?;
             if detail.slug != manga.key {
-                return Err(series::malformed());
+                return Err(Error::Host(
+                    "Asura Scans series detail: returned slug does not match the requested series"
+                        .into(),
+                ));
             }
             manga = detail.into_manga();
             manga.chapters = old_chapters;

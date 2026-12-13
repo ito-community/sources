@@ -94,13 +94,139 @@ pub fn malformed() -> Error {
 }
 
 pub fn detail(body: &[u8]) -> Result<Series> {
-    #[derive(Deserialize)]
-    struct Detail {
-        series: Series,
+    use serde_json::value::RawValue;
+
+    fn present<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Option<&'de RawValue>, D::Error> {
+        <&RawValue>::deserialize(deserializer).map(Some)
     }
-    serde_json::from_slice::<Detail>(body)
-        .map(|detail| detail.series)
-        .map_err(|_| malformed())
+
+    #[derive(Deserialize)]
+    struct Envelope<'a> {
+        #[serde(default, borrow, deserialize_with = "present")]
+        series: Option<&'a RawValue>,
+        #[serde(borrow)]
+        data: Option<&'a RawValue>,
+    }
+
+    #[derive(Deserialize)]
+    struct Wrapped<'a> {
+        #[serde(borrow)]
+        series: &'a RawValue,
+    }
+
+    let Envelope { series, data } = decode_detail_json(body)?;
+    // Asura serves both layouts. A present top-level series remains authoritative,
+    // even when malformed, rather than falling through to a different payload.
+    let series = match (series, data) {
+        (Some(series), _) => series,
+        (None, Some(data)) => decode_detail_json::<Wrapped>(data.get().as_bytes())?.series,
+        (None, None) => {
+            return Err(Error::Host(format!(
+                "Asura Scans series detail: missing series object{}",
+                envelope_shape(body)
+            )));
+        }
+    };
+    decode_detail_json(series.get().as_bytes())
+}
+
+fn decode_detail_json<'de, T: Deserialize<'de>>(body: &'de [u8]) -> Result<T> {
+    let mut decoder = serde_json::Deserializer::from_slice(body);
+    let detail: T = serde_path_to_error::deserialize(&mut decoder).map_err(|error| {
+        detail_decode_error(error.inner(), diagnostic_field(error.path()), body)
+    })?;
+    decoder
+        .end()
+        .map_err(|error| detail_decode_error(&error, "<root>", body))?;
+    Ok(detail)
+}
+
+fn detail_decode_error(error: &serde_json::Error, field: &str, body: &[u8]) -> Error {
+    // Serde can quote input values in its error. Translate known prefixes to fixed labels.
+    let category = error.classify();
+    let reason = if category == serde_json::error::Category::Data {
+        let message = error.to_string();
+        [
+            ("missing field", "missing_field"),
+            ("duplicate field", "duplicate_field"),
+            ("invalid type", "wrong_type"),
+            ("invalid value", "invalid_value"),
+            ("invalid length", "invalid_length"),
+        ]
+        .into_iter()
+        .find_map(|(prefix, label)| message.starts_with(prefix).then_some(label))
+        .unwrap_or("schema_mismatch")
+    } else {
+        "invalid_json"
+    };
+    let shape = if field == "<root>" && category == serde_json::error::Category::Data {
+        envelope_shape(body)
+    } else {
+        String::new()
+    };
+    Error::Host(format!(
+        "Asura Scans series detail: JSON decode failed (category={category:?}, field={field}, reason={reason}, line={}, column={}{shape})",
+        error.line(),
+        error.column()
+    ))
+}
+
+// Inspect only failed root-level decodes, and never echo unknown object keys or values.
+fn envelope_shape(body: &[u8]) -> String {
+    use serde_json::Value;
+    use std::fmt::Write;
+
+    fn kind(value: &Value) -> &'static str {
+        match value {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        }
+    }
+
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return String::new();
+    };
+    let mut shape = format!(", root={}", kind(&value));
+    for key in [
+        "series", "data", "result", "comic", "novel", "error", "message", "status", "success",
+        "slug", "title",
+    ] {
+        if let Some(field) = value.get(key) {
+            let _ = write!(shape, ", {key}={}", kind(field));
+            if matches!(key, "data" | "result") {
+                for nested in ["series", "comic", "novel", "slug", "title"] {
+                    if let Some(field) = field.get(nested) {
+                        let _ = write!(shape, ", {key}.{nested}={}", kind(field));
+                    }
+                }
+            }
+        }
+    }
+    shape
+}
+
+fn diagnostic_field(path: &serde_path_to_error::Path) -> &str {
+    use serde_path_to_error::Segment;
+
+    const FIELDS: &[&str] = &[
+        "series", "slug", "title", "cover", "cover_url", "banner", "banner_url", "description",
+        "status", "type", "author", "artist", "rating", "release_year", "chapter_count",
+        "public_url", "genres", "name",
+    ];
+
+    path.iter()
+        .rev()
+        .find_map(|segment| match segment {
+            Segment::Map { key } if FIELDS.contains(&key.as_str()) => Some(key.as_str()),
+            _ => None,
+        })
+        .unwrap_or("<root>")
 }
 
 /// The API omits `has_more` when it is false and sends `data: null` for an empty result.
@@ -165,6 +291,59 @@ mod tests {
                 .contains(&"Reincarnation".into())
         );
         validate_manga(&manga).expect("valid detail");
+    }
+
+    #[test]
+    fn detail_tells_which_field_failed_without_exposing_the_received_value() {
+        let error = detail(
+            br#"{"series":{"slug":"sample","title":"Sample","rating":"redacted-response-value"}}"#,
+        )
+        .expect_err("the rating must be numeric")
+        .to_string();
+        assert!(error.contains("category=Data, field=rating"));
+        assert!(!error.contains("redacted-response-value"));
+    }
+
+    #[test]
+    fn detail_distinguishes_truncated_json_from_bad_schema_and_rejects_trailing_data() {
+        let truncated = detail(br#"{"series":"#)
+            .expect_err("partial JSON")
+            .to_string();
+        assert!(truncated.contains("category=Eof"));
+        let trailing = detail(br#"{"series":{"slug":"sample","title":"Sample"}} true"#)
+            .expect_err("trailing input")
+            .to_string();
+        assert!(trailing.contains("category=Syntax, field=<root>"));
+    }
+
+    #[test]
+    fn root_decode_error_reports_envelope_shape_without_leaking_unknown_fields() {
+        let error = detail(
+            br#"{"data":{"slug":"private-slug","title":"Private title"},"private-field":"private-value"}"#,
+        )
+        .expect_err("the API response has a different envelope")
+        .to_string();
+        assert!(error.contains("field=<root>, reason=missing_field"));
+        assert!(error.contains("root=object, slug=string, title=string"));
+        assert!(!error.contains("private"));
+    }
+
+    #[test]
+    fn decodes_asura_wrapped_detail_with_typed_metadata() {
+        let body = br#"{"data":{"series":{"slug":"the-three-genius-siblings-of-wudang","title":"The Three Genius Siblings of Wudang","chapter_count":6,"genres":[{"name":"Murim"}]}}}"#;
+        let series = detail(body).expect("wrapped series detail");
+        assert_eq!(series.chapter_count, Some(6));
+        let manga = series.into_manga();
+        assert_eq!(manga.key, "the-three-genius-siblings-of-wudang");
+        assert_eq!(manga.tags, Some(vec!["Murim".into()]));
+        validate_manga(&manga).expect("valid wrapped detail");
+    }
+
+    #[test]
+    fn malformed_direct_detail_is_not_replaced_with_wrapped_detail() {
+        let body = br#"{"series":null,"data":{"series":{"slug":"other","title":"Other"}}}"#;
+        let error = detail(body).expect_err("the direct series is malformed");
+        assert!(error.to_string().contains("category=Data"));
     }
 
     #[test]
