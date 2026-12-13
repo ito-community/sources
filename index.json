@@ -1,0 +1,479 @@
+{
+  "repo_name": "Ito Sources",
+  "repo_url": "https://ito-community.github.io/sources",
+  "description": "Community sourced and maintained plugins for Ito.",
+  "packages": [
+    {
+      "id": "com.kunihir0.flamecomics",
+      "name": "FlameComics",
+      "version": "1.2.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.flamecomics-v1.2.0.ito",
+      "icon_url": "icons/com.kunihir0.flamecomics-v1.2.0.png",
+      "sha256": "8427cf8660549db6bb25bb73ff0221a74b52587cdf6b0b420a45127420a87786",
+      "type": "manga",
+      "kinds": [
+        "manga",
+        "novel"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/defaults.get",
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.hianime",
+      "name": "HIANIME",
+      "version": "1.3.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.hianime-v1.3.0.ito",
+      "icon_url": "icons/com.kunihir0.hianime-v1.3.0.png",
+      "sha256": "27cdedbbc10d3f08c99d80a3b8b63720fc93162eeeabf81c8d4ac647a3b3df68",
+      "type": "anime",
+      "kinds": [
+        "anime"
+      ],
+      "archived": false,
+      "archived_reason": "",
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/defaults.get",
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.manhuaplus",
+      "name": "ManhuaPlus",
+      "version": "1.2.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.manhuaplus-v1.2.0.ito",
+      "icon_url": "icons/com.kunihir0.manhuaplus-v1.2.0.png",
+      "sha256": "9dc6e43eaefa0a55304db02dfae1709c65a6e3a967fda44960933082c28d8045",
+      "type": "manga",
+      "kinds": [
+        "manga"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.anikoto",
+      "name": "ANIKOTO",
+      "version": "1.6.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.anikoto-v1.6.0.ito",
+      "icon_url": "icons/com.kunihir0.anikoto-v1.6.0.png",
+      "sha256": "489e0c24cf801f5a4fd00d054810a5b074bffa2cba94dcdfa6b819d8d842708e",
+      "type": "anime",
+      "kinds": [
+        "anime"
+      ],
+      "archived": false,
+      "archived_reason": "",
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/defaults.get",
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.novelfire",
+      "name": "NOVEL FIRE",
+      "version": "2.2.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.novelfire-v2.2.0.ito",
+      "icon_url": "icons/com.kunihir0.novelfire-v2.2.0.png",
+      "sha256": "5cb197905e54651ef7c81bf9fcf34d50390d6417b5cce9c51bd0df391ab3ae9e",
+      "type": "novel",
+      "kinds": [
+        "novel"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/defaults.get",
+        "ito:core/html.attr",
+        "ito:core/html.free",
+        "ito:core/html.parse",
+        "ito:core/html.select",
+        "ito:core/html.text",
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.vortexscans",
+      "name": "Vortex Scans",
+      "version": "1.3.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.vortexscans-v1.3.0.ito",
+      "icon_url": "icons/com.kunihir0.vortexscans-v1.3.0.png",
+      "sha256": "4df35f8a5bacdcddfbb686e51b2e505ca947383ce7ec9dc4ea66c1176832a36a",
+      "type": "manga",
+      "kinds": [
+        "manga"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/defaults.get",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.thunderscans",
+      "name": "Thunder Scans",
+      "version": "1.2.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.thunderscans-v1.2.0.ito",
+      "icon_url": "icons/com.kunihir0.thunderscans-v1.2.0.png",
+      "sha256": "95b1dcce8f9ab1b138b246de92969f18c49f25b11ba0b9fcdf681d939edcd491",
+      "type": "manga",
+      "kinds": [
+        "manga"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/defaults.get",
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.ito.community.nhentai",
+      "name": "nhentai",
+      "version": "1.1.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.ito.community.nhentai-v1.1.0.ito",
+      "icon_url": "icons/com.ito.community.nhentai-v1.1.0.png",
+      "sha256": "ec691dd80f5dff1ef392aed09760fb26b7978b7e9b7836e5768c8d989b8d9f0f",
+      "type": "manga",
+      "kinds": [
+        "manga"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/defaults.get",
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.novelbin",
+      "name": "NovelBin",
+      "version": "1.2.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.novelbin-v1.2.0.ito",
+      "icon_url": "icons/com.kunihir0.novelbin-v1.2.0.png",
+      "sha256": "6c53fc05647bde29b9ed09dcc4e394a57773e7393a275d9f6afb8e3562acd6a3",
+      "type": "novel",
+      "kinds": [
+        "novel"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.asurascans",
+      "name": "Asura Scans",
+      "version": "1.2.3",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.asurascans-v1.2.3.ito",
+      "icon_url": "icons/com.kunihir0.asurascans-v1.2.3.png",
+      "sha256": "16d86e058142cc4adb5cc936132e8f5ee2fc13f7647733c5e86d335927c249e1",
+      "type": "manga",
+      "kinds": [
+        "manga"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/defaults.get",
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.ito.atsumaru",
+      "name": "Atsumaru",
+      "version": "2.4.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.ito.atsumaru-v2.4.0.ito",
+      "icon_url": "icons/com.kunihir0.ito.atsumaru-v2.4.0.png",
+      "sha256": "652e70ecd338700f5f7566771606a9c7f11fbb002bc105038f6af1fde1bf9740",
+      "type": "manga",
+      "kinds": [
+        "manga",
+        "novel"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/defaults.get",
+        "ito:core/defaults.set",
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.rizzcomic",
+      "name": "RizzComic",
+      "version": "1.2.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.rizzcomic-v1.2.0.ito",
+      "icon_url": "icons/com.kunihir0.rizzcomic-v1.2.0.png",
+      "sha256": "27ff9d83c5c78caed9ffa3c46473490a78964df6488099ef86ff1af1eb87dc5f",
+      "type": "manga",
+      "kinds": [
+        "manga"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.sirenscans",
+      "name": "Siren Scans",
+      "version": "1.1.0",
+      "min_app_version": "1.5.0",
+      "download_url": "packages/com.kunihir0.sirenscans-v1.1.0.ito",
+      "icon_url": "icons/com.kunihir0.sirenscans-v1.1.0.png",
+      "sha256": "631e89252faa4f75dfdf3460f96522a5382323ed51b4e6338bbf2be0a812ad0d",
+      "type": "manga",
+      "kinds": [
+        "manga",
+        "novel"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/defaults.get",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.comix",
+      "name": "COMIX",
+      "version": "2.4.0",
+      "min_app_version": "1.8.0",
+      "download_url": "packages/com.kunihir0.comix-v2.4.0.ito",
+      "icon_url": "icons/com.kunihir0.comix-v2.4.0.png",
+      "sha256": "daa441a2fc4b4d641e435aee34f5864a2ae62ade7420b82f781c5bfdec06ed9e",
+      "type": "manga",
+      "kinds": [
+        "manga"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.13.0 (f4d30ec)",
+      "imports": [
+        "ito:core/cookies.call_v1",
+        "ito:core/cookies.read_v1",
+        "ito:core/html.attr",
+        "ito:core/html.free",
+        "ito:core/html.parse",
+        "ito:core/html.select",
+        "ito:core/net.fetch_batch_v3",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v3",
+        "ito:core/protected.call_v1",
+        "ito:core/protected.read_v1",
+        "ito:core/script.eval_v1",
+        "ito:core/script.read_v1",
+        "ito:core/std.print",
+        "ito:core/verify.call_v1",
+        "ito:core/verify.read_v1"
+      ]
+    },
+    {
+      "id": "com.kunihir0.luacomics",
+      "name": "LUACOMICS",
+      "version": "1.3.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.luacomics-v1.3.0.ito",
+      "icon_url": "icons/com.kunihir0.luacomics-v1.3.0.png",
+      "sha256": "dec0eebea0923c6657e92d86d1bbe15a455404fe0d35f1401e9d4a6d888de5ff",
+      "type": "manga",
+      "kinds": [
+        "manga"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/html.attr",
+        "ito:core/html.free",
+        "ito:core/html.parse",
+        "ito:core/html.select",
+        "ito:core/html.text",
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.templescan",
+      "name": "Temple Scan",
+      "version": "1.2.0",
+      "min_app_version": "1.8.0",
+      "download_url": "packages/com.kunihir0.templescan-v1.2.0.ito",
+      "icon_url": "icons/com.kunihir0.templescan-v1.2.0.png",
+      "sha256": "52629de1de761005a4912d17b6601b0998a4a8869849ed7720e79211013389fd",
+      "type": "manga",
+      "kinds": [
+        "manga"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.13.0 (f4d30ec)",
+      "imports": [
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v3",
+        "ito:core/protected.call_v1",
+        "ito:core/protected.read_v1",
+        "ito:core/std.print",
+        "ito:core/verify.call_v1",
+        "ito:core/verify.read_v1"
+      ]
+    },
+    {
+      "id": "com.kunihir0.mangafire",
+      "name": "MangaFire",
+      "version": "1.4.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.mangafire-v1.4.0.ito",
+      "icon_url": "icons/com.kunihir0.mangafire-v1.4.0.png",
+      "sha256": "d11d1f01be7589d5240cf0d7b7b2fd21881b2417401daf1d0588b8f1e3d65e9d",
+      "type": "manga",
+      "kinds": [
+        "manga"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/defaults.get",
+        "ito:core/env.get_languages",
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    },
+    {
+      "id": "com.kunihir0.violetscans",
+      "name": "VIOLETSCANS",
+      "version": "1.2.0",
+      "min_app_version": "1.5.1",
+      "download_url": "packages/com.kunihir0.violetscans-v1.2.0.ito",
+      "icon_url": "icons/com.kunihir0.violetscans-v1.2.0.png",
+      "sha256": "25262af595e26982036a25c1c6a9bd96d83b78876b6b14c381228426a0adcfde",
+      "type": "manga",
+      "kinds": [
+        "manga"
+      ],
+      "archived": null,
+      "archived_reason": null,
+      "archived_date": null,
+      "abi": 3,
+      "sdk": "ito-rs 0.11.0 (1099ef6)",
+      "imports": [
+        "ito:core/defaults.get",
+        "ito:core/net.fetch_batch",
+        "ito:core/net.fetch_read",
+        "ito:core/net.fetch_v2",
+        "ito:core/std.print"
+      ]
+    }
+  ]
+}
