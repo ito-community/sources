@@ -2,7 +2,7 @@
 //! and the pass cookie; this module drives only the site's documented challenge and verify
 //! requests and reports the outcome to the lease.
 
-use crate::BASE_URL;
+use crate::{BASE_URL, HOME_URL};
 use crate::key;
 use crate::transport::{Features, Pace, WAF_PASS};
 use ito_rs::net::{NetResponse, Request};
@@ -102,7 +102,7 @@ impl Waf for WafHttp<'_> {
             .header("Content-Type", "application/json")
             .header("X-Requested-With", "XMLHttpRequest")
             .header("Origin", BASE_URL)
-            .header("Referer", "https://comix.to/home")
+            .header("Referer", HOME_URL)
             .body(body);
         self.budget.send(
             &request,
