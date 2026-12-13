@@ -99,23 +99,81 @@ pub fn detail(body: &[u8]) -> Result<Series> {
         series: Series,
     }
     let mut decoder = serde_json::Deserializer::from_slice(body);
-    let detail: Detail = serde_path_to_error::deserialize(&mut decoder)
-        .map_err(|error| detail_decode_error(error.inner(), diagnostic_field(error.path())))?;
+    let detail: Detail = serde_path_to_error::deserialize(&mut decoder).map_err(|error| {
+        detail_decode_error(error.inner(), diagnostic_field(error.path()), body)
+    })?;
     decoder
         .end()
-        .map_err(|error| detail_decode_error(&error, "<root>"))?;
+        .map_err(|error| detail_decode_error(&error, "<root>", body))?;
     Ok(detail.series)
 }
 
-fn detail_decode_error(error: &serde_json::Error, field: &str) -> Error {
-    // A rendered Serde error can contain a string from the response. Use only its
-    // classification, the position and a schema field known to this plugin.
+fn detail_decode_error(error: &serde_json::Error, field: &str, body: &[u8]) -> Error {
+    // Serde can quote input values in its error. Translate known prefixes to fixed labels.
+    let category = error.classify();
+    let reason = if category == serde_json::error::Category::Data {
+        let message = error.to_string();
+        [
+            ("missing field", "missing_field"),
+            ("duplicate field", "duplicate_field"),
+            ("invalid type", "wrong_type"),
+            ("invalid value", "invalid_value"),
+            ("invalid length", "invalid_length"),
+        ]
+        .into_iter()
+        .find_map(|(prefix, label)| message.starts_with(prefix).then_some(label))
+        .unwrap_or("schema_mismatch")
+    } else {
+        "invalid_json"
+    };
+    let shape = if field == "<root>" && category == serde_json::error::Category::Data {
+        envelope_shape(body)
+    } else {
+        String::new()
+    };
     Error::Host(format!(
-        "Asura Scans series detail: JSON decode failed (category={:?}, field={field}, line={}, column={})",
-        error.classify(),
+        "Asura Scans series detail: JSON decode failed (category={category:?}, field={field}, reason={reason}, line={}, column={}{shape})",
         error.line(),
         error.column()
     ))
+}
+
+// Inspect only failed root-level decodes, and never echo unknown object keys or values.
+fn envelope_shape(body: &[u8]) -> String {
+    use serde_json::Value;
+    use std::fmt::Write;
+
+    fn kind(value: &Value) -> &'static str {
+        match value {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        }
+    }
+
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return String::new();
+    };
+    let mut shape = format!(", root={}", kind(&value));
+    for key in [
+        "series", "data", "result", "comic", "novel", "error", "message", "status", "success",
+        "slug", "title",
+    ] {
+        if let Some(field) = value.get(key) {
+            let _ = write!(shape, ", {key}={}", kind(field));
+            if matches!(key, "data" | "result") {
+                for nested in ["series", "comic", "novel", "slug", "title"] {
+                    if let Some(field) = field.get(nested) {
+                        let _ = write!(shape, ", {key}.{nested}={}", kind(field));
+                    }
+                }
+            }
+        }
+    }
+    shape
 }
 
 fn diagnostic_field(path: &serde_path_to_error::Path) -> &str {
@@ -221,6 +279,18 @@ mod tests {
             .expect_err("trailing input")
             .to_string();
         assert!(trailing.contains("category=Syntax, field=<root>"));
+    }
+
+    #[test]
+    fn root_decode_error_reports_envelope_shape_without_leaking_unknown_fields() {
+        let error = detail(
+            br#"{"data":{"slug":"private-slug","title":"Private title"},"private-field":"private-value"}"#,
+        )
+        .expect_err("the API response has a different envelope")
+        .to_string();
+        assert!(error.contains("field=<root>, reason=missing_field"));
+        assert!(error.contains("root=object, data=object, data.slug=string, data.title=string"));
+        assert!(!error.contains("private"));
     }
 
     #[test]
