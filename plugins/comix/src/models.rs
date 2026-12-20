@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(manga.key, "stable-key");
         assert_eq!(
             manga.url.as_deref(),
-            Some("https://comix.to/title/stable-key")
+            Some("https://comix.li/title/stable-key")
         );
         assert!(manga.authors.is_none());
         assert!(manga.tags.is_none());
@@ -377,7 +377,7 @@ mod tests {
         .expect("series decodes");
         assert_eq!(
             Manga::from(series).cover.as_deref(),
-            Some("https://comix.to/images/covers/a.jpg")
+            Some("https://comix.li/images/covers/a.jpg")
         );
     }
 
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(values[0]["key"], "101");
         assert_eq!(values[0]["title"], "Opening");
         assert_eq!(values[0]["chapter"], 1.0);
-        assert_eq!(values[0]["url"], "https://comix.to/title/hid-1/101");
+        assert_eq!(values[0]["url"], "https://comix.li/title/hid-1/101");
         assert_eq!(group_name(&values[0]), Some("Official"));
 
         assert_eq!(values[1]["key"], "102");

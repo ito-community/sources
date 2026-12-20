@@ -6,6 +6,7 @@ use ito_rs::protected::{
     self, CandidateV1, ExtractionFailureV1, ProtectedError, ProtectedErrorCode, ProtectedRequestV1,
     ProtectedValueV1, SnapshotV1,
 };
+use ito_rs::script::ScriptErrorCode;
 use ito_rs::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -73,8 +74,47 @@ impl fmt::Debug for SigningSnapshot {
     }
 }
 
-pub(crate) fn protected_error(_: ProtectedError) -> Error {
-    Error::Host("Comix protected-source operation failed.".into())
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ProtectedStage {
+    Capabilities,
+    MaterialAcquire,
+    MaterialValidate,
+    MaterialInvalidate,
+    CookieState,
+    VerificationStatus,
+    VerificationAcquire,
+    VerificationSolve,
+    VerificationComplete,
+    VerificationFail,
+}
+
+pub(crate) fn protected_error(stage: ProtectedStage, error: ProtectedError) -> Error {
+    protected_error_details(stage, error, None)
+}
+
+fn protected_error_details(
+    stage: ProtectedStage,
+    error: ProtectedError,
+    extraction: Option<(ExtractionFailureV1, Option<ScriptErrorCode>)>,
+) -> Error {
+    use std::fmt::Write;
+
+    // Only fixed enums and the host's retry delay, never input data.
+    let mut message = format!(
+        "Comix protected-source operation failed (stage={stage:?}, code={:?}",
+        error.code()
+    );
+    if let Some((reason, script)) = extraction {
+        let _ = write!(message, ", extraction_reason={reason:?}");
+        if let Some(script) = script {
+            let _ = write!(message, ", script_error={script:?}");
+        }
+    }
+    if let Some(delay) = error.retry_after_ms() {
+        let _ = write!(message, ", retry_after_ms={delay}");
+    }
+    message.push_str(").");
+    Error::Host(message)
 }
 
 pub(crate) fn candidate(
@@ -104,30 +144,43 @@ pub(crate) fn acquire(
     budget: &mut crate::bootstrap::ApiBudget,
     features: crate::transport::Features,
 ) -> Result<SigningSnapshot> {
-    match protected::call(&ProtectedRequestV1::capabilities()).map_err(protected_error)? {
+    match protected::call(&ProtectedRequestV1::capabilities())
+        .map_err(|error| protected_error(ProtectedStage::Capabilities, error))?
+    {
         ProtectedValueV1::Capabilities { features }
             if features.iter().any(|f| f == "script_eval_v1")
                 && features.iter().any(|f| f == "derived_cache_v1")
                 && features.iter().any(|f| f == "net_v3") => {}
         _ => {
-            return Err(protected_error(ProtectedError::new(
-                ProtectedErrorCode::CapabilityUnavailable,
-            )));
+            return Err(protected_error(
+                ProtectedStage::Capabilities,
+                ProtectedError::new(ProtectedErrorCode::CapabilityUnavailable),
+            ));
         }
     }
+    let mut extraction = None;
     let publication = protected::get_or_refresh_with(
         &ProtectedRequestV1::acquire(crate::BASE_URL, RESOURCE),
         || {
-            crate::bootstrap::extract(budget, features)
-                .map_err(|error| (error.reason, ProtectedError::new(error.code)))
+            crate::bootstrap::extract(budget, features).map_err(|error| {
+                extraction = Some((error.reason, error.script));
+                (error.reason, ProtectedError::new(error.code))
+            })
         },
     )
-    .map_err(protected_error)?;
+    .map_err(|error| {
+        protected_error_details(ProtectedStage::MaterialAcquire, error, extraction)
+    })?;
+    let invalid = || {
+        protected_error(
+            ProtectedStage::MaterialValidate,
+            ProtectedError::new(ProtectedErrorCode::CandidateInvalid),
+        )
+    };
     let bytes = STANDARD
         .decode(&publication.payload_b64)
-        .map_err(|_| protected_error(ProtectedError::new(ProtectedErrorCode::CandidateInvalid)))?;
-    let key = SigningKey::parse(&bytes)
-        .map_err(|_| protected_error(ProtectedError::new(ProtectedErrorCode::CandidateInvalid)))?;
+        .map_err(|_| invalid())?;
+    let key = SigningKey::parse(&bytes).map_err(|_| invalid())?;
     Ok(SigningSnapshot { publication, key })
 }
 
@@ -166,6 +219,54 @@ pub(crate) fn newer_order(candidate: &str, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_cooldown_reports_the_host_retry_delay() {
+        let error = protected_error(
+            ProtectedStage::MaterialAcquire,
+            ProtectedError::cooldown(12345),
+        );
+        let Error::Host(message) = error else {
+            panic!("expected a host error");
+        };
+        assert_eq!(
+            message,
+            "Comix protected-source operation failed (stage=MaterialAcquire, code=CacheCooldown, retry_after_ms=12345)."
+        );
+    }
+
+    #[test]
+    fn initial_material_failure_reports_its_typed_extraction_reason() {
+        let Error::Host(message) = protected_error_details(
+            ProtectedStage::MaterialAcquire,
+            ProtectedError::new(ProtectedErrorCode::CandidateInvalid),
+            Some((ExtractionFailureV1::DiscoveryFailed, None)),
+        ) else {
+            panic!("expected a host error");
+        };
+        assert_eq!(
+            message,
+            "Comix protected-source operation failed (stage=MaterialAcquire, code=CandidateInvalid, extraction_reason=DiscoveryFailed)."
+        );
+    }
+
+    #[test]
+    fn script_failures_report_the_engine_code_by_name() {
+        let Error::Host(message) = protected_error_details(
+            ProtectedStage::MaterialAcquire,
+            ProtectedError::new(ProtectedErrorCode::CandidateInvalid),
+            Some((
+                ExtractionFailureV1::ScriptFailed,
+                Some(ScriptErrorCode::HeapLimit),
+            )),
+        ) else {
+            panic!("expected a host error");
+        };
+        assert_eq!(
+            message,
+            "Comix protected-source operation failed (stage=MaterialAcquire, code=CandidateInvalid, extraction_reason=ScriptFailed, script_error=HeapLimit)."
+        );
+    }
 
     #[test]
     fn rejects_non_integral_out_of_range_and_wrong_length_material() {

@@ -1,17 +1,27 @@
-//! Same-origin bootstrap discovery and bounded adaptation of supported module forms.
+//! Same-origin bootstrap discovery and bounded evaluation of the signing-material module.
+//!
+//! The site's `secure-{build}-{hash}.js` chunk imports nothing and builds `{kid, material()}` as a
+//! top-level value. Running the whole module costs several times the engine's fuel, so a trap on the
+//! chunk's own registry object captures that value the moment it is stored and aborts evaluation.
 
 use crate::key;
 use crate::transport::{self, Features, Pace};
+use crate::{BASE_URL, HOME_URL};
 use ito_rs::html::Node;
 use ito_rs::net::{NetResponse, Request};
 use ito_rs::net_v3::{AllowanceV3, FetchKindV3, NetFailureV3, NetResponseV3};
 use ito_rs::protected::ProtectedErrorCode;
 use ito_rs::protected::{CandidateV1, ExtractionFailureV1};
+use ito_rs::script::ScriptErrorCode;
 use ress::Scanner;
+use std::collections::BTreeSet;
+use url::Url;
 
 pub(crate) struct ExtractError {
     pub(crate) reason: ExtractionFailureV1,
     pub(crate) code: ProtectedErrorCode,
+    /// The engine's own failure code when the module script failed.
+    pub(crate) script: Option<ScriptErrorCode>,
 }
 
 impl From<ExtractionFailureV1> for ExtractError {
@@ -19,18 +29,17 @@ impl From<ExtractionFailureV1> for ExtractError {
         Self {
             reason,
             code: ProtectedErrorCode::CandidateInvalid,
+            script: None,
         }
     }
 }
-use std::collections::BTreeSet;
-use url::Url;
 
 type ExtractionResult<T> = std::result::Result<T, ExtractionFailureV1>;
 const SOURCE_LIMIT: usize = 512 * 1024;
 
 pub(crate) fn approved(url: &Url) -> bool {
     url.scheme() == "https"
-        && url.host_str() == Some("comix.to")
+        && url.host_str() == BASE_URL.strip_prefix("https://")
         && url.port_or_known_default() == Some(443)
         && url.username().is_empty()
         && url.password().is_none()
@@ -64,11 +73,14 @@ fn asset_build(url: &Url, prefix: &str) -> Option<String> {
     Some(build.into())
 }
 
-fn unique_asset(
+/// The distinct same-origin `{prefix}{build}-{hash}.js` assets among `references`. With `build`
+/// set, assets of any other build are not candidates.
+fn assets(
     base: &Url,
     references: impl IntoIterator<Item = String>,
     prefix: &str,
-) -> ExtractionResult<Url> {
+    build: Option<&str>,
+) -> ExtractionResult<BTreeSet<String>> {
     let mut candidates = BTreeSet::new();
     for reference in references {
         // Unrelated scripts and string literals are not signing-module candidates.
@@ -81,15 +93,22 @@ fn unique_asset(
             continue;
         }
         let resolved = resolve(base, &reference)?;
-        if asset_build(&resolved, prefix).is_some() {
+        if let Some(found) = asset_build(&resolved, prefix)
+            && build.is_none_or(|build| build == found)
+        {
             candidates.insert(resolved.to_string());
         }
     }
-    if candidates.len() != 1 {
-        return Err(ExtractionFailureV1::DiscoveryFailed);
+    Ok(candidates)
+}
+
+fn single(mut candidates: BTreeSet<String>) -> ExtractionResult<Url> {
+    match (candidates.pop_first(), candidates.is_empty()) {
+        (Some(only), true) => {
+            Url::parse(&only).map_err(|_| ExtractionFailureV1::DiscoveryFailed)
+        }
+        _ => Err(ExtractionFailureV1::DiscoveryFailed),
     }
-    Url::parse(candidates.first().expect("one candidate"))
-        .map_err(|_| ExtractionFailureV1::DiscoveryFailed)
 }
 
 struct Token<'a> {
@@ -134,29 +153,56 @@ fn string_value(token: &Token<'_>) -> ExtractionResult<String> {
     Ok(value.into())
 }
 
-fn signing_url(base: &Url, source: &str) -> ExtractionResult<Url> {
+/// The one asset of the given `prefix` and `build` that a module source names in a string.
+fn module_url(base: &Url, source: &str, prefix: &str, build: &str) -> ExtractionResult<Url> {
     let references = tokens(source)?
         .iter()
-        .filter(|t| t.string && t.text.contains("apicore-"))
+        .filter(|t| t.string && t.text.contains(prefix))
         .map(string_value)
         .collect::<ExtractionResult<Vec<_>>>()?;
-    unique_asset(base, references, "apicore-")
+    single(assets(base, references, prefix, Some(build))?)
 }
 
-/// Adapt only the observed bundler's named helper import and local named exports.
-fn program(source: &str, module_url: &Url, build: &str) -> ExtractionResult<String> {
+/// The name of the chunk's registry object: the one `X=G.X||(G.X=…)` initializer. The obfuscator
+/// renames it per build, and it is where the chunk stores `{kid, material}`.
+fn registry_name<'a>(tokens: &[Token<'a>]) -> ExtractionResult<&'a str> {
+    let mut found = BTreeSet::new();
+    for window in tokens.windows(11) {
+        let text: Vec<&str> = window.iter().map(|t| t.text).collect();
+        if window[0].identifier
+            && text[1] == "="
+            && window[2].identifier
+            && text[3] == "."
+            && text[4] == text[0]
+            && text[5] == "||"
+            && text[6] == "("
+            && text[7] == text[2]
+            && text[8] == "."
+            && text[9] == text[0]
+            && text[10] == "="
+        {
+            found.insert(window[0].text);
+        }
+    }
+    match (found.pop_first(), found.is_empty()) {
+        (Some(name), true) => Ok(name),
+        _ => Err(ExtractionFailureV1::ModuleUnsupported),
+    }
+}
+
+/// Adapt the chunk for the engine: drop its single local export list, run it as a strict script
+/// under a trap that captures the signing value, and report that value as JSON.
+fn program(source: &str) -> ExtractionResult<String> {
     let tokens = tokens(source)?;
+    let unsupported = || ExtractionFailureV1::ModuleUnsupported;
     if tokens
         .iter()
         .any(|t| t.identifier && t.text.starts_with("__ito_"))
     {
-        return Err(ExtractionFailureV1::ModuleUnsupported);
+        return Err(unsupported());
     }
-    let unsupported = || ExtractionFailureV1::ModuleUnsupported;
-    let mut patches = Vec::new();
-    let mut exports = Vec::new();
-    let mut imports = 0;
-    let mut export_lists = 0;
+    let registry = registry_name(&tokens)?;
+    let mut export = None;
     let mut i = 0;
     while i < tokens.len() {
         let token = &tokens[i];
@@ -164,136 +210,60 @@ fn program(source: &str, module_url: &Url, build: &str) -> ExtractionResult<Stri
             i += 1;
             continue;
         }
-        let importing = token.text == "import";
+        // Only one `export{…};` is supported. Imports mean the chunk is not self-contained.
+        if token.text != "export" || export.is_some() {
+            return Err(unsupported());
+        }
         let start = token.start;
         i += 1;
         if tokens.get(i).map(|t| t.text) != Some("{") {
             return Err(unsupported());
         }
         i += 1;
-        let mut bindings = Vec::new();
         while tokens.get(i).map(|t| t.text) != Some("}") {
-            let original = tokens
-                .get(i)
-                .filter(|t| t.identifier)
-                .ok_or_else(unsupported)?
-                .text;
-            i += 1;
-            let local = if tokens.get(i).map(|t| t.text) == Some("as") {
-                i += 1;
-                let name = tokens
-                    .get(i)
-                    .filter(|t| t.identifier)
-                    .ok_or_else(unsupported)?
-                    .text;
-                i += 1;
-                name
-            } else {
-                original
-            };
-            bindings.push((original, local));
-            match tokens.get(i).map(|t| t.text) {
-                Some(",") => i += 1,
-                Some("}") => {}
-                _ => return Err(unsupported()),
+            let token = tokens.get(i).ok_or_else(unsupported)?;
+            if !(token.identifier || token.text == ",") {
+                return Err(unsupported());
             }
+            i += 1;
         }
+        let mut end = tokens[i].end;
         i += 1;
-        let mut replacement = String::new();
-        if importing {
-            imports += 1;
-            if imports != 1 || tokens.get(i).map(|t| t.text) != Some("from") {
-                return Err(unsupported());
+        match tokens.get(i) {
+            Some(t) if t.text == "from" => return Err(unsupported()),
+            Some(t) if t.text == ";" => {
+                end = t.end;
+                i += 1;
             }
-            i += 1;
-            let specifier = string_value(tokens.get(i).ok_or_else(unsupported)?)?;
-            let dependency = resolve(module_url, &specifier).map_err(|_| unsupported())?;
-            let name = dependency
-                .path_segments()
-                .and_then(|mut p| p.next_back())
-                .ok_or_else(unsupported)?;
-            if !name.starts_with(&format!("{build}-")) || !name.ends_with(".js") {
-                return Err(unsupported());
-            }
-            i += 1;
-            let mut seen = BTreeSet::new();
-            for (original, local) in bindings {
-                let shim = match original {
-                    "n" => "__ito_namespace",
-                    "r" => "__ito_interop",
-                    "t" => "__ito_common",
-                    _ => return Err(unsupported()),
-                };
-                if !seen.insert(original) {
-                    return Err(unsupported());
-                }
-                replacement.push_str(&format!("const {local}={shim};"));
-            }
-            if seen.len() != 3 {
-                return Err(unsupported());
-            }
-        } else {
-            export_lists += 1;
-            if export_lists != 1 {
-                return Err(unsupported());
-            }
-            exports.extend(bindings.into_iter().map(|(original, _)| original));
+            _ => {}
         }
-        if tokens.get(i).map(|t| t.text) == Some(";") {
-            i += 1;
-        } else {
-            return Err(unsupported());
-        }
-        patches.push((start, tokens[i - 1].end, replacement));
+        export = Some((start, end));
     }
-    if imports != 1 || export_lists != 1 {
-        return Err(unsupported());
-    }
-    let mut out = String::from(SHIMS);
-    let mut copied = 0;
-    for (start, end, replacement) in patches {
-        out.push_str(&source[copied..start]);
-        out.push_str(&replacement);
-        copied = end;
-    }
-    out.push_str(&source[copied..]);
-    out.push_str("\n__ito_roots.push(");
-    out.push_str(&exports.join(","));
-    out.push_str(");\n");
-    // Global-script var bindings may contain a non-exported signing object.
-    out.push_str("__ito_roots.push(globalThis);\n");
-    out.push_str(EXTRACT);
+    let (before, after) = match export {
+        Some((start, end)) => (&source[..start], &source[end..]),
+        None => (source, ""),
+    };
+    let out = format!("{PRELUDE_HEAD}'{registry}'{PRELUDE_TAIL}try{{\n{before}{after}\n}}catch(e){{if(e!==__ito_stop)throw e;}}\n{REPORT}");
     if out.len() > SOURCE_LIMIT {
         return Err(unsupported());
     }
     Ok(out)
 }
 
-// These compute-only shims implement the supported bundler helper interfaces and the
-// minimum browser-global surface the signing module touches while it initializes.
-// `window`/`self` alias the engine's global object. Timer functions only hand out
-// increasing ids: the engine has no event loop, so callbacks are never invoked and
-// clear* are no-ops. Window event registration is inert (listeners are never called).
-// `document` is an empty page: queries find nothing and no element can be created.
-// `navigator.product` marks a non-standard browser so the bundled HTTP client does not
-// probe URL or cookie APIs. `location` is the fixed approved site origin. No DOM, transport, cookie, or external module loader is exposed.
-const SHIMS: &str = r#""use strict";
-const __ito_roots=[];
-globalThis.window=globalThis;globalThis.self=globalThis;
-{let id=0;globalThis.setTimeout=globalThis.setInterval=()=>++id;globalThis.clearTimeout=globalThis.clearInterval=()=>{};}
-globalThis.addEventListener=globalThis.removeEventListener=()=>{};globalThis.dispatchEvent=()=>true;
-globalThis.navigator={userAgent:'',product:'ReactNative'};globalThis.document={addEventListener(){},removeEventListener(){},querySelector:()=>null,querySelectorAll:()=>[],createElement:()=>null,body:null,head:null,documentElement:null};
-globalThis.location={protocol:'https:',host:'comix.to',hostname:'comix.to',origin:'https://comix.to',href:'https://comix.to/',pathname:'/',search:'',hash:''};
-const __ito_common=(initialize)=>{let module;return ()=>{if(!module){module={exports:{}};initialize(module.exports,module);__ito_roots.push(module.exports);}return module.exports;};};
-const __ito_namespace=(getters)=>{const target={};Object.defineProperty(target,'__esModule',{value:true});for(const name of Object.keys(getters))Object.defineProperty(target,name,{get:getters[name],enumerable:true});return target;};
-const __ito_interop=(value,node)=>{const target=Object.create(value==null?null:Object.getPrototypeOf(value));if(node||!value||!value.__esModule)Object.defineProperty(target,'default',{value,enumerable:true});if(value!=null)for(const name of Object.getOwnPropertyNames(value))if(!Object.prototype.hasOwnProperty.call(target,name))Object.defineProperty(target,name,{get:()=>value[name],enumerable:true});return target;};
+// The chunk's start-up refuses an environment that is not a browser: it reads
+// `navigator.appCodeName` and fails unless it is "Mozilla". It needs nothing else to derive the
+// key material, so no other browser object is provided. The registry named below is replaced by a
+// proxy before the chunk runs. The chunk's `registry.<name> = {kid, material}` store is the first
+// object of that shape, which the trap keeps before throwing a private sentinel to stop the
+// evaluation: the remainder of the chunk would otherwise exceed the engine's fuel.
+const PRELUDE_HEAD: &str = r#""use strict";
+globalThis.navigator={appCodeName:'Mozilla'};
+const __ito_stop={};let __ito_cap=null;
+globalThis["#;
+const PRELUDE_TAIL: &str = r#"]=new Proxy(Object.create(null),{set(t,p,v,r){if(v&&typeof v==='object'&&typeof v.kid==='string'&&typeof v.material==='function'){__ito_cap=v;throw __ito_stop;}return Reflect.set(t,p,v,r);}});
 "#;
-const EXTRACT: &str = r#"
-(()=>{const seen=new Set(),candidates=new Map();let visited=0,invalid=false;
-function visit(value,depth){if(value===null||(typeof value!=='object'&&typeof value!=='function')||seen.has(value)||depth>3)return;seen.add(value);if(++visited>4096)throw 0;
-if(typeof value.kid==='string'&&typeof value.material==='function'){const raw=value.material();if(!raw||raw.length!==1088){invalid=true;return;}const material=Array.from(raw);if(!material.every(n=>Number.isInteger(n)&&n>=0&&n<=255)){invalid=true;return;}const text=JSON.stringify({kid:value.kid,material});candidates.set(text,text);}
-for(const name of Object.keys(value))visit(value[name],depth+1);}
-for(const root of __ito_roots)visit(root,0);if(invalid||candidates.size!==1)return 'null';return candidates.values().next().value;})();
+// `null` is reported for anything but a 1088-byte value; `key::candidate` rejects it.
+const REPORT: &str = r#"(()=>{if(!__ito_cap)return 'null';const raw=__ito_cap.material();if(!raw||raw.length!==1088)return 'null';const material=Array.from(raw);if(!material.every(n=>Number.isInteger(n)&&n>=0&&n<=255))return 'null';return JSON.stringify({kid:__ito_cap.kid,material});})();
 "#;
 
 pub(crate) fn extract(
@@ -303,16 +273,22 @@ pub(crate) fn extract(
     extract_with(
         |url| fetch(url, budget, features),
         |body| {
-            let nodes = Node::new(body)
-                .select("script[src]")
-                .map_err(|_| ExtractionFailureV1::DiscoveryFailed)?;
+            let document = Node::new(body);
             let mut references = Vec::new();
-            for node in nodes {
-                if let Some(reference) = node
-                    .attr("src")
-                    .map_err(|_| ExtractionFailureV1::DiscoveryFailed)?
-                {
-                    references.push(reference);
+            for (selector, attribute) in [
+                ("script[src]", "src"),
+                ("link[rel=modulepreload]", "href"),
+            ] {
+                let nodes = document
+                    .select(selector)
+                    .map_err(|_| ExtractionFailureV1::DiscoveryFailed)?;
+                for node in nodes {
+                    if let Some(reference) = node
+                        .attr(attribute)
+                        .map_err(|_| ExtractionFailureV1::DiscoveryFailed)?
+                    {
+                        references.push(reference);
+                    }
                 }
             }
             Ok(references)
@@ -321,45 +297,49 @@ pub(crate) fn extract(
     )
 }
 
+/// Fetches one module and checks that the final location is still an approved asset of `build`.
+fn fetch_module(
+    fetch: &mut impl FnMut(&str) -> std::result::Result<NetResponseV3, ExtractError>,
+    url: &Url,
+    prefix: &str,
+    build: &str,
+) -> std::result::Result<(Url, String), ExtractError> {
+    let response = fetch(url.as_str())?;
+    let final_url =
+        Url::parse(&response.final_url).map_err(|_| ExtractionFailureV1::DiscoveryFailed)?;
+    if !approved(&final_url) || asset_build(&final_url, prefix).as_deref() != Some(build) {
+        return Err(ExtractionFailureV1::DiscoveryFailed.into());
+    }
+    let source =
+        String::from_utf8(response.body).map_err(|_| ExtractionFailureV1::ModuleUnsupported)?;
+    Ok((final_url, source))
+}
+
 fn extract_with(
     mut fetch: impl FnMut(&str) -> std::result::Result<NetResponseV3, ExtractError>,
-    mut scripts: impl FnMut(&[u8]) -> ExtractionResult<Vec<String>>,
+    mut references: impl FnMut(&[u8]) -> ExtractionResult<Vec<String>>,
     mut evaluate: impl FnMut(&str) -> std::result::Result<String, ito_rs::script::ScriptError>,
 ) -> std::result::Result<CandidateV1, ExtractError> {
-    let document = fetch("https://comix.to/home")?;
+    let document = fetch(HOME_URL)?;
     let base = Url::parse(&document.final_url).map_err(|_| ExtractionFailureV1::DiscoveryFailed)?;
     if !approved(&base) {
         return Err(ExtractionFailureV1::DiscoveryFailed.into());
     }
-    let references = scripts(&document.body)?;
-    let main = unique_asset(&base, references, "main-")?;
+    let references = references(&document.body)?;
+    let main = single(assets(&base, references.iter().cloned(), "main-", None)?)?;
     let build = asset_build(&main, "main-").ok_or(ExtractionFailureV1::DiscoveryFailed)?;
-    let main_response = fetch(main.as_str())?;
-    let main_base =
-        Url::parse(&main_response.final_url).map_err(|_| ExtractionFailureV1::DiscoveryFailed)?;
-    if !approved(&main_base) {
-        return Err(ExtractionFailureV1::DiscoveryFailed.into());
+    let mut secure = assets(&base, references, "secure-", Some(&build))?;
+    if secure.is_empty() {
+        // The document does not preload the chunk: follow main to the api core, which imports it.
+        let (main_url, source) = fetch_module(&mut fetch, &main, "main-", &build)?;
+        let api = module_url(&main_url, &source, "apicore-", &build)?;
+        let (api_url, source) = fetch_module(&mut fetch, &api, "apicore-", &build)?;
+        secure.insert(module_url(&api_url, &source, "secure-", &build)?.into());
     }
-    if asset_build(&main_base, "main-").as_deref() != Some(&build) {
-        return Err(ExtractionFailureV1::DiscoveryFailed.into());
-    }
-    let source = std::str::from_utf8(&main_response.body)
-        .map_err(|_| ExtractionFailureV1::ModuleUnsupported)?;
-    let signing = signing_url(&main_base, source)?;
-    if asset_build(&signing, "apicore-").as_deref() != Some(&build) {
-        return Err(ExtractionFailureV1::DiscoveryFailed.into());
-    }
-    let module = fetch(signing.as_str())?;
-    let module_url =
-        Url::parse(&module.final_url).map_err(|_| ExtractionFailureV1::DiscoveryFailed)?;
-    if !approved(&module_url) || asset_build(&module_url, "apicore-").as_deref() != Some(&build) {
-        return Err(ExtractionFailureV1::DiscoveryFailed.into());
-    }
-    let source =
-        std::str::from_utf8(&module.body).map_err(|_| ExtractionFailureV1::ModuleUnsupported)?;
-    let adapted = program(source, &module_url, &build)?;
+    let secure = single(secure)?;
+    let (_, source) = fetch_module(&mut fetch, &secure, "secure-", &build)?;
+    let adapted = program(&source)?;
     let text = evaluate(&adapted).map_err(|error| {
-        use ito_rs::script::ScriptErrorCode;
         let code = match error.code() {
             ScriptErrorCode::Cancelled => ProtectedErrorCode::Cancelled,
             ScriptErrorCode::DeadlineExceeded => ProtectedErrorCode::DeadlineExceeded,
@@ -371,6 +351,7 @@ fn extract_with(
         ExtractError {
             reason: ExtractionFailureV1::ScriptFailed,
             code,
+            script: Some(error.code()),
         }
     })?;
     key::candidate(build, &text).map_err(Into::into)
@@ -384,7 +365,7 @@ fn fetch(
     let mut request = Request::get(url);
     request
         .header("Accept", "*/*")
-        .header("Referer", "https://comix.to/home");
+        .header("Referer", HOME_URL);
     let response = budget
         .send_raw(
             &request,
@@ -416,6 +397,7 @@ fn fetch(
         return Err(ExtractError {
             reason: ExtractionFailureV1::TransportFailed,
             code,
+            script: None,
         });
     }
     if !(200..300).contains(&response.status) {
@@ -464,7 +446,7 @@ impl ApiBudget {
             .header("Accept", "application/json")
             .header("X-Requested-With", "XMLHttpRequest")
             .header("X-Rt", "0")
-            .header("Referer", "https://comix.to/home");
+            .header("Referer", HOME_URL);
         self.send(&request, features, FetchKindV3::Xhr, self.remaining, pace)
     }
 
@@ -534,69 +516,392 @@ impl ApiBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ito_rs::script::ScriptError;
 
     fn base() -> Url {
-        Url::parse("https://comix.to/assets/main-a-h.js").expect("fixture URL")
+        Url::parse("https://comix.li/assets/dist/main-a-h.js").expect("fixture URL")
+    }
+
+    /// A synthetic chunk shaped like the real one: a registry initializer, a `{kid, material}`
+    /// store into it, and one trailing export list.
+    const SECURE: &str = "const vmgg=globalThis,vmreg=vmgg.vmreg||(vmgg.vmreg={\"__proto__\":null});\nvar signer={\"kid\":\"synthetic\",\"material\":()=>new Uint8Array(1088).fill(7)};vmreg.s=signer;\nexport{signer as S};\n";
+
+    const MATERIAL: &str = r#"{"kid":"fresh","material":[7]}"#;
+
+    fn material_json(length: usize) -> String {
+        serde_json::json!({"kid":"fresh","material":vec![7;length]}).to_string()
     }
 
     #[test]
-    fn resolved_duplicate_spellings_are_one_candidate_but_queries_are_distinct() {
-        let url = signing_url(
+    fn assets_are_same_origin_and_resolved_duplicates_are_one_candidate() {
+        let found = assets(
             &base(),
-            r#"const deps=['apicore-a-h.js','./apicore-a-h.js'];"#,
+            ["secure-a-h.js".into(), "./secure-a-h.js".into(), "main-a-h.js".into()],
+            "secure-",
+            None,
         )
         .expect("same resolved module");
-        assert_eq!(url.as_str(), "https://comix.to/assets/apicore-a-h.js");
-        assert!(signing_url(&base(), r#"['apicore-a-h.js?v=1','./apicore-a-h.js?v=2']"#).is_err());
-        assert!(signing_url(&base(), r#"['https://evil.test/apicore-a-h.js']"#).is_err());
+        assert_eq!(
+            found.into_iter().collect::<Vec<_>>(),
+            ["https://comix.li/assets/dist/secure-a-h.js"]
+        );
+        assert_eq!(
+            assets(&base(), ["secure-a-h.js?v=1".into(), "./secure-a-h.js?v=2".into()], "secure-", None)
+                .expect("queries are distinct")
+                .len(),
+            2
+        );
+        for hostile in [
+            "https://evil.test/secure-a-h.js",
+            "https://comix.to/secure-a-h.js",
+            "http://comix.li/secure-a-h.js",
+            "https://user@comix.li/secure-a-h.js",
+        ] {
+            assert!(assets(&base(), [hostile.into()], "secure-", None).is_err());
+        }
     }
 
     #[test]
-    fn module_changes_and_ambiguous_candidates_fail_closed() {
-        assert!(signing_url(&base(), "'apicore-a-h.js';'apicore-a-other.js'").is_err());
-        assert!(program("export default 1;", &base(), "a").is_err());
-        assert!(program("import x from './a-h.js';export{x};", &base(), "a").is_err());
-        assert!(
-            program(
-                "import{n as x,r as y,t as z}from'./a-h.js';export{x}from'./another.js';",
-                &base(),
-                "a"
-            )
-            .is_err()
+    fn other_builds_and_malformed_names_are_not_candidates() {
+        let refs = || -> Vec<String> {
+            ["secure-b-h.js", "secure-a.js", "secure-a-h", "secure--h.js", "secure-a-.js"]
+                .map(String::from)
+                .into()
+        };
+        assert!(assets(&base(), refs(), "secure-", Some("a")).expect("ignored").is_empty());
+        assert_eq!(
+            assets(&base(), refs(), "secure-", None).expect("any build").len(),
+            1
         );
+        assert!(single(BTreeSet::new()).is_err());
+        assert!(single(BTreeSet::from(["https://comix.li/a".into(), "https://comix.li/b".into()])).is_err());
+    }
+
+    #[test]
+    fn module_references_come_from_strings_only() {
+        let url = module_url(
+            &base(),
+            r#"/* "secure-a-x.js" */ const v='export{n}';import{r as V}from"./secure-a-h.js";"#,
+            "secure-",
+            "a",
+        )
+        .expect("one import");
+        assert_eq!(url.as_str(), "https://comix.li/assets/dist/secure-a-h.js");
+        assert!(module_url(&base(), "'secure-a-h.js';'secure-a-other.js'", "secure-", "a").is_err());
+        assert!(module_url(&base(), "'secure-b-h.js'", "secure-", "a").is_err());
+        assert!(module_url(&base(), r"'secure-a-\u0068.js'", "secure-", "a").is_err());
+    }
+
+    #[test]
+    fn program_stops_at_the_trap_and_reports_only_validated_material() {
+        let adapted = program(SECURE).expect("supported chunk");
+        // The environment and trap come before any chunk code, and the chunk runs under the catch.
+        let prelude = adapted.find("globalThis.navigator={appCodeName:'Mozilla'}").expect("navigator");
+        let trap = adapted.find("globalThis['vmreg']=new Proxy(").expect("registry trap");
+        let body = adapted.find("const vmgg=globalThis").expect("chunk body");
+        let catch = adapted.find("}catch(e){if(e!==__ito_stop)throw e;}").expect("sentinel catch");
+        let report = adapted.find("raw.length!==1088").expect("length check");
+        assert!(adapted.starts_with("\"use strict\";\n"));
+        assert!(prelude < trap && trap < body && body < catch && catch < report);
+        assert!(adapted[trap..body].contains("typeof v.kid==='string'&&typeof v.material==='function'"));
+        assert!(adapted[trap..body].contains("throw __ito_stop"));
+        assert!(adapted[report..].contains("n>=0&&n<=255"));
+        assert!(adapted.ends_with("JSON.stringify({kid:__ito_cap.kid,material});})();\n"));
+        assert!(adapted.contains("var signer=") && adapted.contains("vmreg.s=signer;"));
+        assert!(!adapted.contains("export{"), "the export list cannot run in a script");
+        assert!(adapted.len() <= SOURCE_LIMIT);
     }
 
     #[test]
     fn token_aware_adaptation_preserves_literals_comments_regex_and_templates() {
-        let source = r#"import{n as a,r as b,t as c}from'./a-h.js';const s='export{x};';const r=/import\{x\}/;const t=`export{x}`;/* export{x}; */export{s as z};"#;
-        let adapted = program(source, &base(), "a").expect("supported module");
+        let source = r#"const vmgg=globalThis,r1=vmgg.r1||(vmgg.r1={});const s='export{x};';const r=/import\{x\}/;const t=`export{x}`;/* export{x}; */export{s as z};"#;
+        let adapted = program(source).expect("supported chunk");
         assert!(adapted.contains("const s='export{x};'"));
         assert!(adapted.contains("/import\\{x\\}/"));
         assert!(adapted.contains("`export{x}`"));
-        assert!(!adapted.contains("export{s as z};"));
-        assert!(adapted.contains("__ito_roots.push(s)"));
+        assert!(adapted.contains("/* export{x}; */"));
+        assert!(!adapted.contains("export{s as z}"));
+        assert!(adapted.contains("globalThis['r1']"));
     }
 
     #[test]
-    fn synthetic_modules_are_discovered_and_supported_without_executing_source() {
-        let main_url =
-            Url::parse("https://comix.to/assets/dist/main-x1-AAAA.js").expect("fixture URL");
-        let module = signing_url(
-            &main_url,
-            include_str!("../tests/fixtures/bootstrap-main.js"),
-        )
-        .expect("captured main");
-        assert_eq!(
-            module.as_str(),
-            "https://comix.to/assets/dist/apicore-x1-BBBB.js"
+    fn a_chunk_without_an_export_list_is_adapted_unchanged() {
+        let source = "var a=1,r1=globalThis.r1||(globalThis.r1={});//end";
+        let adapted = program(source).expect("export lists are optional");
+        assert!(adapted.contains("try{\nvar a=1,r1=globalThis.r1||(globalThis.r1={});//end\n}catch"));
+    }
+
+    #[test]
+    fn changed_chunk_forms_fail_closed() {
+        let registry = "const vmgg=globalThis,r1=vmgg.r1||(vmgg.r1={});";
+        let reject = |tail: &str| {
+            assert!(
+                matches!(program(&format!("{registry}{tail}")), Err(ExtractionFailureV1::ModuleUnsupported)),
+                "{tail}"
+            );
+        };
+        reject("export default 1;");
+        reject("export const x=1;");
+        reject("export{a};export{b};");
+        reject("export{a}from'./other.js';");
+        reject("export{a(b)};");
+        reject("import x from'./a-h.js';");
+        reject("import{n as x}from'./a-h.js';export{x};");
+        reject("const x=import('./a-h.js');");
+        reject("const __ito_stop=1;");
+        assert!(program("export{a};").is_err(), "no registry");
+        assert!(
+            program("const g=globalThis,a=g.a||(g.a={}),b=g.b||(g.b={});").is_err(),
+            "ambiguous registry"
         );
-        let adapted = program(
-            include_str!("../tests/fixtures/bootstrap-apicore.js"),
-            &module,
-            "x1",
-        )
-        .expect("supported captured module");
-        assert!(adapted.len() <= SOURCE_LIMIT);
+        assert!(program("const g=globalThis,a=g.b||(g.a={});").is_err(), "mismatched names");
+        assert!(program(&format!("{registry}/*{}*/", "x".repeat(SOURCE_LIMIT))).is_err());
+    }
+
+    fn response_for(url: &str, body: &str) -> NetResponseV3 {
+        fixture_response(url, body)
+    }
+
+    /// Drives extraction over scripted replies, recording each requested URL.
+    fn run(
+        references: &[&str],
+        replies: &[(&str, &str)],
+        evaluate: impl FnMut(&str) -> std::result::Result<String, ScriptError>,
+    ) -> (std::result::Result<CandidateV1, ExtractError>, Vec<String>) {
+        let mut replies = std::collections::VecDeque::from(
+            replies
+                .iter()
+                .map(|(url, body)| response_for(url, body))
+                .collect::<Vec<_>>(),
+        );
+        let mut requested = Vec::new();
+        let result = extract_with(
+            |url| {
+                requested.push(url.to_owned());
+                Ok(replies.pop_front().expect("scripted reply"))
+            },
+            |_| Ok(references.iter().map(|r| (*r).to_owned()).collect()),
+            evaluate,
+        );
+        (result, requested)
+    }
+
+    const HOME: (&str, &str) = ("https://comix.li/home", "");
+    const MAIN: &str = "/assets/dist/main-a-h.js";
+    const PRELOAD: &str = "/assets/dist/secure-a-h2.js";
+    const SECURE_URL: &str = "https://comix.li/assets/dist/secure-a-h2.js";
+
+    #[test]
+    fn the_preloaded_secure_chunk_is_fetched_and_evaluated_in_two_requests() {
+        let mut evaluated = None;
+        let (result, requested) = run(
+            &[MAIN, PRELOAD, "/assets/dist/apicore-a-h3.js"],
+            &[HOME, (SECURE_URL, SECURE)],
+            |source| {
+                evaluated = Some(source.to_owned());
+                Ok(material_json(1088))
+            },
+        );
+        let candidate = result.unwrap_or_else(|_| panic!("supported extraction"));
+        assert_eq!(requested, [HOME_URL, SECURE_URL]);
+        assert_eq!(candidate.build_id, "a");
+        assert_eq!(evaluated, Some(program(SECURE).expect("program")));
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&candidate.payload_b64)
+            .expect("canonical payload");
+        assert_eq!(key::SigningKey::parse(&bytes).expect("validated").kid, "fresh");
+    }
+
+    #[test]
+    fn extraction_follows_the_actual_response_locations() {
+        let mut calls = Vec::new();
+        let mut replies = std::collections::VecDeque::from([
+            response_for("https://comix.li/landing/home", ""),
+            response_for("https://comix.li/actual/secure-a-h2.js", SECURE),
+        ]);
+        let result = extract_with(
+            |url| {
+                calls.push(url.to_owned());
+                Ok(replies.pop_front().expect("two requests"))
+            },
+            |_| Ok(vec!["assets/main-a-h.js".into(), "assets/secure-a-h2.js".into()]),
+            |_| Ok(material_json(1088)),
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls[1], "https://comix.li/landing/assets/secure-a-h2.js");
+    }
+
+    #[test]
+    fn a_missing_preload_is_found_through_main_and_the_api_core() {
+        let (result, requested) = run(
+            &[MAIN],
+            &[
+                HOME,
+                ("https://comix.li/assets/dist/main-a-h.js", "const m=['./apicore-a-h3.js','./other-a-h.js'];"),
+                (
+                    "https://comix.li/assets/dist/apicore-a-h3.js",
+                    r#"import{_ as f}from"./vendor-a-h.js";import{r as V}from"./secure-a-h2.js";"#,
+                ),
+                (SECURE_URL, SECURE),
+            ],
+            |_| Ok(material_json(1088)),
+        );
+        assert!(result.is_ok());
+        assert_eq!(
+            requested,
+            [
+                HOME_URL,
+                "https://comix.li/assets/dist/main-a-h.js",
+                "https://comix.li/assets/dist/apicore-a-h3.js",
+                SECURE_URL
+            ]
+        );
+    }
+
+    #[test]
+    fn hostile_ambiguous_or_foreign_build_secure_references_stop_discovery() {
+        let unreachable = |_: &str| -> std::result::Result<String, ScriptError> { panic!("not evaluated") };
+        for references in [
+            vec![MAIN, "https://evil.test/assets/dist/secure-a-h2.js"],
+            vec![MAIN, "https://comix.to/assets/dist/secure-a-h2.js"],
+            vec![MAIN, PRELOAD, "/assets/dist/secure-a-h4.js"],
+            vec!["/assets/dist/secure-a-h2.js"],
+        ] {
+            let (result, requested) = run(&references, &[HOME], unreachable);
+            assert!(
+                matches!(result, Err(ExtractError { reason: ExtractionFailureV1::DiscoveryFailed, .. })),
+                "{references:?}"
+            );
+            assert_eq!(requested, [HOME_URL]);
+        }
+        // A chunk of another build is not a candidate, so discovery falls back to main and finds nothing.
+        let (result, requested) = run(
+            &[MAIN, "/assets/dist/secure-b-h2.js"],
+            &[HOME, ("https://comix.li/assets/dist/main-a-h.js", "'./apicore-a-h3.js'"), ("https://comix.li/assets/dist/apicore-a-h3.js", "'./secure-b-h2.js'")],
+            unreachable,
+        );
+        assert!(matches!(
+            result,
+            Err(ExtractError { reason: ExtractionFailureV1::DiscoveryFailed, .. })
+        ));
+        assert_eq!(requested.len(), 3);
+    }
+
+    #[test]
+    fn a_secure_response_from_another_place_or_build_is_refused_before_evaluation() {
+        for final_url in [
+            "https://evil.test/assets/dist/secure-a-h2.js",
+            "https://comix.li/assets/dist/secure-b-h2.js",
+            "https://comix.li/assets/dist/other-a-h2.js",
+            "",
+        ] {
+            let (result, _) = run(
+                &[MAIN, PRELOAD],
+                &[HOME, (final_url, SECURE)],
+                |_| panic!("not evaluated"),
+            );
+            assert!(
+                matches!(result, Err(ExtractError { reason: ExtractionFailureV1::DiscoveryFailed, .. })),
+                "{final_url}"
+            );
+        }
+        let (result, _) = run(&[MAIN, PRELOAD], &[HOME, (SECURE_URL, "import x from'./a.js';")], |_| {
+            panic!("not evaluated")
+        });
+        assert!(matches!(
+            result,
+            Err(ExtractError { reason: ExtractionFailureV1::ModuleUnsupported, .. })
+        ));
+    }
+
+    #[test]
+    fn changed_origin_missing_url_and_transport_failure_stop_before_evaluation() {
+        for final_url in [
+            "",
+            "https://evil.test/home",
+            "https://user:pass@comix.li/home",
+            "https://comix.to/home",
+            "https://comix.st/home",
+            "https://comix.ws/home",
+        ] {
+            let result = extract_with(
+                |_| Ok(fixture_response(final_url, "")),
+                |_| panic!("unapproved document"),
+                |_| panic!("unapproved script"),
+            );
+            assert!(matches!(
+                result,
+                Err(ExtractError { reason: ExtractionFailureV1::DiscoveryFailed, .. })
+            ));
+        }
+        let result = extract_with(
+            |_| {
+                Err(ExtractError {
+                    reason: ExtractionFailureV1::TransportFailed,
+                    code: ProtectedErrorCode::Cancelled,
+                    script: None,
+                })
+            },
+            |_| panic!("transport cancelled"),
+            |_| panic!("transport cancelled"),
+        );
+        assert!(matches!(
+            result,
+            Err(ExtractError { code: ProtectedErrorCode::Cancelled, .. })
+        ));
+    }
+
+    fn extract_fixture(
+        result: std::result::Result<String, ScriptError>,
+    ) -> std::result::Result<CandidateV1, ExtractError> {
+        run(&[MAIN, PRELOAD], &[HOME, (SECURE_URL, SECURE)], |_| result.clone()).0
+    }
+
+    #[test]
+    fn missing_wrong_sized_or_out_of_range_material_is_invalid() {
+        let mut oversized = serde_json::json!({"kid":"a","material":vec![0;1088]});
+        oversized["material"][1087] = 256.into();
+        for result in [
+            "null".to_owned(),
+            "[]".into(),
+            MATERIAL.into(),
+            material_json(1087),
+            material_json(1089),
+            oversized.to_string(),
+            r#"{"kid":"a","material":[1.5]}"#.into(),
+            material_json(1088).replace("fresh", "bad kid"),
+            r#"[{"kid":"a"},{"kid":"b"}]"#.into(),
+        ] {
+            let error = extract_fixture(Ok(result)).expect_err("material refused");
+            assert_eq!(error.reason, ExtractionFailureV1::InvalidMaterial);
+            assert_eq!(error.script, None);
+        }
+    }
+
+    #[test]
+    fn every_script_failure_keeps_its_engine_code_and_maps_host_codes() {
+        use ScriptErrorCode::*;
+        for (script, host) in [
+            (Cancelled, ProtectedErrorCode::Cancelled),
+            (DeadlineExceeded, ProtectedErrorCode::DeadlineExceeded),
+            (MissingContext, ProtectedErrorCode::MissingContext),
+            (StaleContext, ProtectedErrorCode::StaleContext),
+            (CapabilityUnavailable, ProtectedErrorCode::CapabilityUnavailable),
+            (ScriptException, ProtectedErrorCode::CandidateInvalid),
+            (ScriptSyntax, ProtectedErrorCode::CandidateInvalid),
+            (HeapLimit, ProtectedErrorCode::CandidateInvalid),
+            (StackLimit, ProtectedErrorCode::CandidateInvalid),
+            (OutputLimit, ProtectedErrorCode::CandidateInvalid),
+            (SourceLimit, ProtectedErrorCode::CandidateInvalid),
+            (InvalidResult, ProtectedErrorCode::CandidateInvalid),
+            (InvalidRequest, ProtectedErrorCode::CandidateInvalid),
+        ] {
+            let error = extract_fixture(Err(ScriptError::new(script))).expect_err("script failure");
+            assert_eq!(error.reason, ExtractionFailureV1::ScriptFailed);
+            assert_eq!(error.code, host, "{script:?}");
+            assert_eq!(error.script, Some(script));
+        }
     }
 
     #[test]
@@ -607,7 +912,7 @@ mod tests {
             status: 403,
             headers: Default::default(),
             body: Vec::new(),
-            final_url: "https://comix.to/api/v1/manga/1".into(),
+            final_url: "https://comix.li/api/v1/manga/1".into(),
             failure: None,
             meta: MetaV3 {
                 transmissions: 4,
@@ -661,6 +966,7 @@ mod tests {
         })
     }
 
+    /// A cold extraction: the document, then the preloaded secure chunk.
     fn counted_extract(
         budget: &mut ApiBudget,
         attempted: &std::cell::Cell<u8>,
@@ -672,10 +978,7 @@ mod tests {
                 calls += 1;
                 let body = match calls {
                     1 => "",
-                    2 => "'./apicore-a-h.js'",
-                    3 => {
-                        "import{n as x,r as y,t as z}from'./a-helper.js';const key={};export{key};"
-                    }
+                    2 => SECURE,
                     _ => panic!("unexpected bootstrap request"),
                 };
                 let mut response = fixture_response(url, body);
@@ -686,8 +989,8 @@ mod tests {
                 counted_response(budget, attempted, response, BOOTSTRAP_ALLOWANCE)
                     .map_err(|_| ExtractError::from(ExtractionFailureV1::TransportFailed))
             },
-            |_| Ok(vec!["/main-a-h.js".into()]),
-            |_| Ok(serde_json::json!({"kid":"fixture","material":vec![7;1088]}).to_string()),
+            |_| Ok(vec!["/main-a-h.js".into(), "/secure-a-h2.js".into()]),
+            |_| Ok(material_json(1088)),
         )
     }
 
@@ -699,19 +1002,19 @@ mod tests {
             counted_extract(&mut budget, &attempted, first_transmissions)
                 .unwrap_or_else(|_| panic!("cold extraction fits"));
             // API refusal, WAF document, unsafe verify POST, then API replay. A redirect during
-            // bootstrap exhausts the budget before POST; otherwise it exhausts before replay.
+            // bootstrap exhausts the budget before the replay.
             for index in 0..4 {
                 let result = counted_response(
                     &mut budget,
                     &attempted,
-                    fixture_response("https://comix.to/home", ""),
+                    fixture_response(HOME_URL, ""),
                     AllowanceV3 {
                         transmissions: if index == 1 { 2 } else { 1 },
                         rate_limit_retries: 0,
                         challenge_recoveries: 0,
                     },
                 );
-                if index < usize::from(4 - first_transmissions) {
+                if index < usize::from(5 - first_transmissions) {
                     assert!(result.is_ok());
                 } else {
                     assert!(matches!(result, Err(ito_rs::Error::Net(_))));
@@ -729,16 +1032,18 @@ mod tests {
         let mut budget = ApiBudget::new();
         counted_extract(&mut budget, &attempted, 1)
             .unwrap_or_else(|_| panic!("initial extraction"));
-        counted_response(
-            &mut budget,
-            &attempted,
-            fixture_response(
-                "https://comix.to/api/v1/manga/1",
-                r#"{"code":"key_retired"}"#,
-            ),
-            BOOTSTRAP_ALLOWANCE,
-        )
-        .expect("signature refusal");
+        for _ in 0..3 {
+            counted_response(
+                &mut budget,
+                &attempted,
+                fixture_response(
+                    "https://comix.li/api/v1/manga/1",
+                    r#"{"code":"key_retired"}"#,
+                ),
+                BOOTSTRAP_ALLOWANCE,
+            )
+            .expect("API traffic before the refresh");
+        }
         let lease = "a".repeat(32);
         let mut released = false;
         let result = protected::get_or_refresh(
@@ -793,120 +1098,5 @@ mod tests {
         assert!(result.is_ok());
         assert_eq!(budget.remaining.transmissions, 6);
         assert_eq!(attempted.get(), 0);
-    }
-
-    #[test]
-    fn extraction_uses_actual_response_locations_and_validates_payload() {
-        let mut calls = 0;
-        let result = extract_with(|url| {
-            calls += 1;
-            match calls {
-                1 => Ok(fixture_response("https://comix.to/landing/home", "")),
-                2 => {
-                    assert_eq!(url, "https://comix.to/landing/assets/main-a-h.js");
-                    Ok(fixture_response("https://comix.to/actual/main-a-h.js", "'./apicore-a-h.js';"))
-                },
-                3 => {
-                    assert_eq!(url, "https://comix.to/actual/apicore-a-h.js");
-                    Ok(fixture_response(url, "import{n as x,r as y,t as z}from'./a-helper.js';const key={};export{key};"))
-                },
-                _ => panic!("extraction exceeded bootstrap request budget"),
-            }
-        }, |_| Ok(vec!["assets/main-a-h.js".into()]), |source| {
-            assert!(source.contains("__ito_common"));
-            Ok(serde_json::json!({"kid":"fresh","material":vec![7;1088]}).to_string())
-        }).unwrap_or_else(|_| panic!("supported fake extraction"));
-        assert_eq!(calls, 3);
-        assert_eq!(result.build_id, "a");
-        use base64::Engine;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&result.payload_b64)
-            .expect("canonical payload");
-        assert_eq!(
-            key::SigningKey::parse(&bytes)
-                .expect("validated material")
-                .kid,
-            "fresh"
-        );
-    }
-
-    #[test]
-    fn changed_origin_missing_url_and_transport_failure_stop_before_evaluation() {
-        for final_url in [
-            "",
-            "https://evil.test/home",
-            "https://user:pass@comix.to/home",
-        ] {
-            let result = extract_with(
-                |_| Ok(fixture_response(final_url, "")),
-                |_| panic!("unapproved document"),
-                |_| panic!("unapproved script"),
-            );
-            assert!(matches!(
-                result,
-                Err(ExtractError {
-                    reason: ExtractionFailureV1::DiscoveryFailed,
-                    ..
-                })
-            ));
-        }
-        let result = extract_with(
-            |_| {
-                Err(ExtractError {
-                    reason: ExtractionFailureV1::TransportFailed,
-                    code: ProtectedErrorCode::Cancelled,
-                })
-            },
-            |_| panic!("transport cancelled"),
-            |_| panic!("transport cancelled"),
-        );
-        assert!(matches!(
-            result,
-            Err(ExtractError {
-                code: ProtectedErrorCode::Cancelled,
-                ..
-            })
-        ));
-    }
-
-    fn extract_fixture(
-        result: std::result::Result<String, ito_rs::script::ScriptError>,
-    ) -> std::result::Result<CandidateV1, ExtractError> {
-        let mut replies = std::collections::VecDeque::from([
-            fixture_response("https://comix.to/home", ""),
-            fixture_response("https://comix.to/main-a-h.js", "'./apicore-a-h.js'"),
-            fixture_response(
-                "https://comix.to/apicore-a-h.js",
-                "import{n as x,r as y,t as z}from'./a-helper.js';const key={};export{key};",
-            ),
-        ]);
-        extract_with(
-            |_| Ok(replies.pop_front().expect("three bootstrap replies")),
-            |_| Ok(vec!["/main-a-h.js".into()]),
-            |_| result.clone(),
-        )
-    }
-
-    #[test]
-    fn script_failure_and_invalid_or_ambiguous_material_are_distinct_failures() {
-        for result in [
-            "null",
-            "[]",
-            r#"{"kid":"a","material":[1.5]}"#,
-            r#"[{"kid":"a"},{"kid":"b"}]"#,
-        ] {
-            let error = extract_fixture(Ok(result.into())).expect_err("material refused");
-            assert_eq!(error.reason, ExtractionFailureV1::InvalidMaterial);
-        }
-        let error = extract_fixture(Err(ito_rs::script::ScriptError::new(
-            ito_rs::script::ScriptErrorCode::ScriptException,
-        )))
-        .expect_err("script failure");
-        assert_eq!(error.reason, ExtractionFailureV1::ScriptFailed);
-        let error = extract_fixture(Err(ito_rs::script::ScriptError::new(
-            ito_rs::script::ScriptErrorCode::Cancelled,
-        )))
-        .expect_err("cancelled extraction");
-        assert_eq!(error.code, ProtectedErrorCode::Cancelled);
     }
 }

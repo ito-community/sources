@@ -2,7 +2,7 @@
 //! and the pass cookie; this module drives only the site's documented challenge and verify
 //! requests and reports the outcome to the lease.
 
-use crate::BASE_URL;
+use crate::{BASE_URL, HOME_URL};
 use crate::key;
 use crate::transport::{Features, Pace, WAF_PASS};
 use ito_rs::net::{NetResponse, Request};
@@ -102,7 +102,7 @@ impl Waf for WafHttp<'_> {
             .header("Content-Type", "application/json")
             .header("X-Requested-With", "XMLHttpRequest")
             .header("Origin", BASE_URL)
-            .header("Referer", "https://comix.to/home")
+            .header("Referer", HOME_URL)
             .body(body);
         self.budget.send(
             &request,
@@ -115,11 +115,13 @@ impl Waf for WafHttp<'_> {
 }
 
 pub(crate) fn observe() -> Result<Option<Generation>> {
-    verification::status(BASE_URL, SCOPE).map_err(map_protected)
+    verification::status(BASE_URL, SCOPE)
+        .map_err(|error| map_protected(key::ProtectedStage::VerificationStatus, error))
 }
 
 pub(crate) fn acquire(observed: Option<&Generation>) -> Result<Access> {
-    verification::acquire(BASE_URL, SCOPE, observed).map_err(map_protected)
+    verification::acquire(BASE_URL, SCOPE, observed)
+        .map_err(|error| map_protected(key::ProtectedStage::VerificationAcquire, error))
 }
 
 /// Solves the challenge and verifies it. `Ok` means the lease completed and the caller may
@@ -140,7 +142,7 @@ pub(crate) fn run<L: LeaseOps, W: Waf>(lease: L, waf: &mut W) -> Result<()> {
             action: None,
             cdata: None,
         })
-        .map_err(map_protected)?;
+        .map_err(|error| map_protected(key::ProtectedStage::VerificationSolve, error))?;
     let body = serde_json::to_vec(&json!({ "cf_turnstile_token": token }))
         .map_err(|_| Error::Host("Comix verification request could not be encoded.".into()))?;
     match waf.verify(&body) {
@@ -153,7 +155,9 @@ pub(crate) fn run<L: LeaseOps, W: Waf>(lease: L, waf: &mut W) -> Result<()> {
                 url: BASE_URL.into(),
                 name: WAF_PASS.into(),
             };
-            lease.complete(ack, cookie).map_err(map_protected)
+            lease
+                .complete(ack, cookie)
+                .map_err(|error| map_protected(key::ProtectedStage::VerificationComplete, error))
         }
         Ok(_) => abandon(lease, FailReason::VerifyRejected),
         Err(_) => abandon(lease, FailReason::VerifyTransportFailed),
@@ -161,7 +165,9 @@ pub(crate) fn run<L: LeaseOps, W: Waf>(lease: L, waf: &mut W) -> Result<()> {
 }
 
 fn abandon<L: LeaseOps>(lease: L, reason: FailReason) -> Result<()> {
-    lease.fail(reason).map_err(map_protected)?;
+    lease
+        .fail(reason)
+        .map_err(|error| map_protected(key::ProtectedStage::VerificationFail, error))?;
     Err(Error::NeedsLogin(VERIFICATION.into()))
 }
 
@@ -191,12 +197,12 @@ fn valid_site_key(value: &str) -> bool {
 
 /// Maps SDK verification errors. Foreground and cooldown states are login-actionable; the rest
 /// keep the generic protected-source mapping.
-pub(crate) fn map_protected(error: ProtectedError) -> Error {
+fn map_protected(stage: key::ProtectedStage, error: ProtectedError) -> Error {
     match error.code() {
         ProtectedErrorCode::ForegroundRequired | ProtectedErrorCode::VerificationCooldown => {
             Error::NeedsLogin(VERIFICATION.into())
         }
-        _ => key::protected_error(error),
+        _ => key::protected_error(stage, error),
     }
 }
 
@@ -420,7 +426,7 @@ mod tests {
             ProtectedErrorCode::VerificationCooldown,
         ] {
             assert!(matches!(
-                map_protected(ProtectedError::new(code)),
+                map_protected(key::ProtectedStage::VerificationAcquire, ProtectedError::new(code)),
                 Error::NeedsLogin(_)
             ));
         }
