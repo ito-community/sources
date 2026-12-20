@@ -5,7 +5,7 @@ use ito_rs::models::{FilterItem, FilterValue};
 use ito_rs::{Error, Result};
 use serde::Deserialize;
 
-use crate::{PAGE_LIMIT, api};
+use crate::{PAGE_LIMIT, Scalar, api};
 
 #[derive(Deserialize)]
 pub struct OptionsResponse {
@@ -13,10 +13,17 @@ pub struct OptionsResponse {
 }
 #[derive(Deserialize)]
 pub struct Options {
+    #[serde(default)]
     types: Vec<Choice>,
+    #[serde(default)]
     statuses: Vec<Choice>,
+    #[serde(default)]
+    content_ratings: Vec<Choice>,
+    #[serde(default)]
     pub genres: Vec<Genre>,
+    #[serde(default)]
     themes: Vec<Genre>,
+    #[serde(default)]
     demographics: Vec<Genre>,
 }
 #[derive(Deserialize)]
@@ -26,12 +33,19 @@ struct Choice {
 }
 #[derive(Deserialize)]
 pub struct Genre {
-    pub id: u32,
+    id: Scalar,
     pub name: String,
 }
 
+impl Genre {
+    /// The value the site's genre, theme and demographic filters take.
+    pub fn code(&self) -> String {
+        self.id.text()
+    }
+}
+
 pub fn options() -> Result<OptionsResponse> {
-    api("/filter-options", &mut [])
+    api::get("/filter-options", &[])
 }
 
 /// The site's own sort list (`/filter-options`), each value verified against `/titles`.
@@ -104,14 +118,14 @@ fn build_capabilities(options: Options) -> SearchCapabilities {
         OptionSource::inline(
             items
                 .into_iter()
-                .map(|genre| ChoiceOption::new(genre.id.to_string(), genre.name))
+                .map(|genre| ChoiceOption::new(genre.code(), genre.name))
                 .collect(),
         )
     };
     let genre_options: Vec<ChoiceOption> = options
         .genres
         .into_iter()
-        .map(|genre| ChoiceOption::new(genre.id.to_string(), genre.name))
+        .map(|genre| ChoiceOption::new(genre.code(), genre.name))
         .collect();
     result.sections = vec![
         ControlSection::new("filters", "Filters")
@@ -125,6 +139,12 @@ fn build_capabilities(options: Options) -> SearchCapabilities {
                 "statuses",
                 "Status",
                 choices(options.statuses),
+                Vec::new(),
+            ))
+            .control(Control::multi_select(
+                "content_ratings",
+                "Content rating",
+                choices(options.content_ratings),
                 Vec::new(),
             ))
             .control(Control::multi_select(
@@ -221,8 +241,8 @@ pub fn params(query: &str, page: i32, filters: Vec<FilterItem>) -> Result<Vec<(S
                     .map_err(|_| Error::Host("Invalid chapter count".into()))?;
                 params.push(("min_chap".into(), count.to_string()));
             }
-            "types" | "statuses" | "genres_in" | "genres_ex" | "theme_ids" | "demographics"
-            | "languages" => {
+            "types" | "statuses" | "content_ratings" | "genres_in" | "genres_ex" | "theme_ids"
+            | "demographics" | "languages" => {
                 let values: Vec<String> = serde_json::from_str(&value)
                     .map_err(|_| Error::Host("Invalid filter selection".into()))?;
                 let key = format!("{}[]", filter.name);
@@ -266,13 +286,14 @@ mod tests {
     }
     #[test]
     fn combined_query_filters_use_verified_wire_keys() {
-        let mut p = params(
+        let p = params(
             "solo",
             2,
             vec![
                 filter("sort", "year:asc"),
                 filter("types", r#"["manhwa","manga"]"#),
                 filter("statuses", r#"["finished"]"#),
+                filter("content_ratings", r#"["safe"]"#),
                 filter("genres_in", r#"["1"]"#),
             ],
         )
@@ -280,11 +301,8 @@ mod tests {
         assert!(p.contains(&("keyword".into(), "solo".into())));
         assert!(p.contains(&("order[year]".into(), "asc".into())));
         assert_eq!(p.iter().filter(|(key, _)| key == "types[]").count(), 2);
-        let mut borrowed: Vec<(&str, String)> = p
-            .iter_mut()
-            .map(|(k, v)| (k.as_str(), std::mem::take(v)))
-            .collect();
-        let signed = crate::signed_api_url("/titles", &mut borrowed);
+        assert!(p.contains(&("content_ratings[]".into(), "safe".into())));
+        let signed = crate::sign::query(&p);
         assert!(signed.contains("types%5B%5D=manhwa"));
         assert!(signed.contains("genres_in%5B%5D=1"));
     }
@@ -308,7 +326,7 @@ mod tests {
         let caps = build_capabilities(options.data);
         assert_eq!(caps.flags & SearchCapabilities::SUGGESTIONS, 0);
         let ito_rs::controls::ControlKind::MultiSelect(control) =
-            &caps.sections[0].controls[2].kind
+            &caps.sections[0].controls[3].kind
         else {
             panic!("expected genre multiselect")
         };
@@ -329,7 +347,7 @@ mod tests {
             panic!("expected inline statuses")
         };
         assert!(statuses.iter().any(|status| status.value == "finished"));
-        assert_eq!(caps.sections[0].controls.len(), 11);
+        assert_eq!(caps.sections[0].controls.len(), 12);
         ito_rs::controls::limits::validate_capabilities(&caps).unwrap();
         ito_rs::controls::limits::validate_form(&settings()).unwrap();
     }

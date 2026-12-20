@@ -1,117 +1,5 @@
 {
   "data": {
-    "types": [
-      {
-        "value": "manga",
-        "label": "Manga"
-      },
-      {
-        "value": "manhwa",
-        "label": "Manhwa"
-      },
-      {
-        "value": "manhua",
-        "label": "Manhua"
-      },
-      {
-        "value": "other",
-        "label": "Other"
-      }
-    ],
-    "statuses": [
-      {
-        "value": "releasing",
-        "label": "Releasing"
-      },
-      {
-        "value": "finished",
-        "label": "Finished"
-      },
-      {
-        "value": "on_hiatus",
-        "label": "On Hiatus"
-      },
-      {
-        "value": "discontinued",
-        "label": "Discontinued"
-      },
-      {
-        "value": "not_yet_released",
-        "label": "Not Yet Released"
-      }
-    ],
-    "contentRatings": [
-      {
-        "value": "safe",
-        "label": "Safe"
-      },
-      {
-        "value": "suggestive",
-        "label": "Suggestive"
-      },
-      {
-        "value": "erotica",
-        "label": "Erotica"
-      },
-      {
-        "value": "pornographic",
-        "label": "Pornographic"
-      }
-    ],
-    "sorts": [
-      {
-        "value": "relevance:desc",
-        "label": "Best match"
-      },
-      {
-        "value": "chapter_updated_at:desc",
-        "label": "Latest update"
-      },
-      {
-        "value": "created_at:desc",
-        "label": "Recently added"
-      },
-      {
-        "value": "title:asc",
-        "label": "Title (A–Z)"
-      },
-      {
-        "value": "title:desc",
-        "label": "Title (Z–A)"
-      },
-      {
-        "value": "year:desc",
-        "label": "Year (newest)"
-      },
-      {
-        "value": "year:asc",
-        "label": "Year (oldest)"
-      },
-      {
-        "value": "score:desc",
-        "label": "Highest rated"
-      },
-      {
-        "value": "trending:desc",
-        "label": "Trending"
-      },
-      {
-        "value": "views_7d:desc",
-        "label": "Most viewed · 7 days"
-      },
-      {
-        "value": "views_30d:desc",
-        "label": "Most viewed · 30 days"
-      },
-      {
-        "value": "views_total:desc",
-        "label": "Most viewed · all time"
-      },
-      {
-        "value": "follows_total:desc",
-        "label": "Most followed"
-      }
-    ],
     "genres": [
       {
         "id": 1,
@@ -442,6 +330,144 @@
       {
         "id": 268977,
         "name": "Web Comic"
+      }
+    ],
+    "types": [
+      {
+        "value": "manga",
+        "label": "Manga"
+      },
+      {
+        "value": "manhwa",
+        "label": "Manhwa"
+      },
+      {
+        "value": "manhua",
+        "label": "Manhua"
+      },
+      {
+        "value": "other",
+        "label": "Other"
+      }
+    ],
+    "content_ratings": [
+      {
+        "value": "safe",
+        "label": "Safe"
+      },
+      {
+        "value": "suggestive",
+        "label": "Suggestive"
+      },
+      {
+        "value": "erotica",
+        "label": "Erotica"
+      },
+      {
+        "value": "pornographic",
+        "label": "Pornographic"
+      }
+    ],
+    "statuses": [
+      {
+        "value": "releasing",
+        "label": "Releasing"
+      },
+      {
+        "value": "finished",
+        "label": "Finished"
+      },
+      {
+        "value": "on_hiatus",
+        "label": "On Hiatus"
+      },
+      {
+        "value": "discontinued",
+        "label": "Discontinued"
+      },
+      {
+        "value": "not_yet_released",
+        "label": "Not Yet Released"
+      }
+    ],
+    "sorts": [
+      {
+        "value": "relevance:desc",
+        "label": "Best match"
+      },
+      {
+        "value": "chapter_updated_at:desc",
+        "label": "Recently updated"
+      },
+      {
+        "value": "created_at:desc",
+        "label": "Recently added"
+      },
+      {
+        "value": "title:asc",
+        "label": "Title (A–Z)"
+      },
+      {
+        "value": "year:desc",
+        "label": "Year (newest)"
+      },
+      {
+        "value": "score:desc",
+        "label": "Highest rated"
+      },
+      {
+        "value": "rank:asc",
+        "label": "Rank"
+      },
+      {
+        "value": "trending:desc",
+        "label": "Trending"
+      },
+      {
+        "value": "views_7d:desc",
+        "label": "Most viewed · 7 days"
+      },
+      {
+        "value": "views_30d:desc",
+        "label": "Most viewed · 30 days"
+      },
+      {
+        "value": "views_total:desc",
+        "label": "Most viewed · all time"
+      },
+      {
+        "value": "follows_total:desc",
+        "label": "Most followed"
+      }
+    ],
+    "languages": [
+      {
+        "value": "en",
+        "label": "English"
+      },
+      {
+        "value": "fr",
+        "label": "French"
+      },
+      {
+        "value": "es",
+        "label": "Spanish"
+      },
+      {
+        "value": "es-la",
+        "label": "Spanish (LATAM)"
+      },
+      {
+        "value": "pt",
+        "label": "Portuguese"
+      },
+      {
+        "value": "pt-br",
+        "label": "Portuguese (Br)"
+      },
+      {
+        "value": "ja",
+        "label": "Japanese"
       }
     ]
   }
