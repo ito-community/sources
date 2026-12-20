@@ -6,6 +6,7 @@ use ito_rs::protected::{
     self, CandidateV1, ExtractionFailureV1, ProtectedError, ProtectedErrorCode, ProtectedRequestV1,
     ProtectedValueV1, SnapshotV1,
 };
+use ito_rs::script::ScriptErrorCode;
 use ito_rs::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -94,7 +95,7 @@ pub(crate) fn protected_error(stage: ProtectedStage, error: ProtectedError) -> E
 fn protected_error_details(
     stage: ProtectedStage,
     error: ProtectedError,
-    extraction_reason: Option<ExtractionFailureV1>,
+    extraction: Option<(ExtractionFailureV1, Option<ScriptErrorCode>)>,
 ) -> Error {
     use std::fmt::Write;
 
@@ -103,8 +104,11 @@ fn protected_error_details(
         "Comix protected-source operation failed (stage={stage:?}, code={:?}",
         error.code()
     );
-    if let Some(reason) = extraction_reason {
+    if let Some((reason, script)) = extraction {
         let _ = write!(message, ", extraction_reason={reason:?}");
+        if let Some(script) = script {
+            let _ = write!(message, ", script_error={script:?}");
+        }
     }
     if let Some(delay) = error.retry_after_ms() {
         let _ = write!(message, ", retry_after_ms={delay}");
@@ -154,18 +158,18 @@ pub(crate) fn acquire(
             ));
         }
     }
-    let mut extraction_reason = None;
+    let mut extraction = None;
     let publication = protected::get_or_refresh_with(
         &ProtectedRequestV1::acquire(crate::BASE_URL, RESOURCE),
         || {
             crate::bootstrap::extract(budget, features).map_err(|error| {
-                extraction_reason = Some(error.reason);
+                extraction = Some((error.reason, error.script));
                 (error.reason, ProtectedError::new(error.code))
             })
         },
     )
     .map_err(|error| {
-        protected_error_details(ProtectedStage::MaterialAcquire, error, extraction_reason)
+        protected_error_details(ProtectedStage::MaterialAcquire, error, extraction)
     })?;
     let invalid = || {
         protected_error(
@@ -236,13 +240,31 @@ mod tests {
         let Error::Host(message) = protected_error_details(
             ProtectedStage::MaterialAcquire,
             ProtectedError::new(ProtectedErrorCode::CandidateInvalid),
-            Some(ExtractionFailureV1::DiscoveryFailed),
+            Some((ExtractionFailureV1::DiscoveryFailed, None)),
         ) else {
             panic!("expected a host error");
         };
         assert_eq!(
             message,
             "Comix protected-source operation failed (stage=MaterialAcquire, code=CandidateInvalid, extraction_reason=DiscoveryFailed)."
+        );
+    }
+
+    #[test]
+    fn script_failures_report_the_engine_code_by_name() {
+        let Error::Host(message) = protected_error_details(
+            ProtectedStage::MaterialAcquire,
+            ProtectedError::new(ProtectedErrorCode::CandidateInvalid),
+            Some((
+                ExtractionFailureV1::ScriptFailed,
+                Some(ScriptErrorCode::HeapLimit),
+            )),
+        ) else {
+            panic!("expected a host error");
+        };
+        assert_eq!(
+            message,
+            "Comix protected-source operation failed (stage=MaterialAcquire, code=CandidateInvalid, extraction_reason=ScriptFailed, script_error=HeapLimit)."
         );
     }
 
