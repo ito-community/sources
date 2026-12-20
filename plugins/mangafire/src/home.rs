@@ -8,12 +8,12 @@ use ito_rs::models::shelf::{Shelf, ShelfItem, ShelfStyle, ShelfUpdate, Tile};
 use ito_rs::models::{
     HomeComponent, HomeComponentValue, HomeLayout, LinkValue, Listing, MediaEntry,
 };
-use ito_rs::net::{NetResponse, Request};
 
+use crate::api::{self, Call};
 use crate::search::{Genre, OptionsResponse};
 use crate::{
-    ApiDetailsResponse, ApiManga, ApiResponse, api_request, apply_details, decode_api,
-    hot_updates_request, manga_from_api, top_titles_request,
+    ApiDetailsResponse, ApiManga, ApiMangaDetails, ApiRating, ApiResponse, ORDER_CREATED,
+    apply_details, home_ratings, hot_updates_call, manga_from_api, titles_call, top_titles_call,
 };
 
 /// Genres kept out of the home page tiles. Search filters still offer them.
@@ -39,7 +39,7 @@ pub fn unique(items: Vec<ApiManga>, limit: usize) -> Vec<ApiManga> {
     let mut seen = HashSet::new();
     items
         .into_iter()
-        .filter(|item| seen.insert(item.hid.clone()))
+        .filter(|item| seen.insert(item.key()))
         .take(limit)
         .collect()
 }
@@ -56,13 +56,10 @@ fn keep<T>(result: Result<T>, first_error: &mut Option<ito_rs::Error>) -> Option
 }
 
 /// Decodes one title list. A failed section is empty and its error is recorded.
-fn items(response: Result<NetResponse>, first_error: &mut Option<ito_rs::Error>) -> Vec<ApiManga> {
-    keep(
-        response.and_then(decode_api::<ApiResponse<ApiManga>>),
-        first_error,
-    )
-    .map(|page| page.items)
-    .unwrap_or_default()
+fn items(body: Result<Vec<u8>>, first_error: &mut Option<ito_rs::Error>) -> Vec<ApiManga> {
+    keep(api::decode::<ApiResponse<ApiManga>>(body), first_error)
+        .map(|page| page.data)
+        .unwrap_or_default()
 }
 
 /// Returns the assembled layout. A failure is reported only when no section loaded.
@@ -76,59 +73,44 @@ fn finish(
     }
 }
 
-/// Builds the home page in two round trips. The trending windows, hot updates and the
-/// Featured source list go first. Featured details, the new releases and the genre list
-/// follow. Featured details are fetched only when the host can show Featured; otherwise the
-/// spotlight is built from the feed alone and the host downgrades it.
+/// Builds the home page in two round trips. The trending windows and the hot updates go first.
+/// Featured details, the new releases and the genre list follow. Featured details are fetched
+/// only when the host can show Featured; otherwise the spotlight is built from the feed alone and
+/// the host downgrades it.
 pub fn home(features: HomeFeatures) -> Result<HomeLayout> {
-    let first_requests = [
-        top_titles_request(1, 8),
-        top_titles_request(7, 20),
-        top_titles_request(30, 20),
-        hot_updates_request(1),
+    let first_calls = [
+        top_titles_call(1, 8),
+        top_titles_call(7, 20),
+        top_titles_call(30, 20),
+        hot_updates_call(1),
     ];
-    let mut first = Request::send_all(&first_requests).into_iter();
-    let mut next_first = || {
-        first
-            .next()
-            .expect("send_all returns one result per request")
-    };
+    let mut first = api::fetch_all(&first_calls).into_iter();
+    let mut next_first = || first.next().expect("one result per call");
     let mut first_error = None;
     let daily = unique(items(next_first(), &mut first_error), 4);
     let week = items(next_first(), &mut first_error);
     let month = items(next_first(), &mut first_error);
     let updates = unique(items(next_first(), &mut first_error), 12);
 
-    let mut second_requests: Vec<Request> = Vec::new();
     let want_details = features.contains(HomeFeatures::FEATURED);
+    let mut second_calls: Vec<Call> = Vec::new();
     if want_details {
-        second_requests.extend(
+        second_calls.extend(
             daily
                 .iter()
-                .map(|item| api_request(&format!("/titles/{}", item.hid), &mut [])),
+                .map(|item| Call::new(format!("/titles/{}", item.key()), &[])),
         );
     }
-    second_requests.push(api_request(
-        "/titles",
-        &mut [
-            ("order[created_at]", "desc".into()),
-            ("limit", "12".into()),
-            ("page", "1".into()),
-        ],
-    ));
-    second_requests.push(api_request("/filter-options", &mut []));
-    let mut second = Request::send_all(&second_requests).into_iter();
-    let mut next_second = || {
-        second
-            .next()
-            .expect("send_all returns one result per request")
-    };
+    second_calls.push(titles_call(ORDER_CREATED, 1, 12, &home_ratings()));
+    second_calls.push(Call::new("/filter-options", &[]));
+    let mut second = api::fetch_all(&second_calls).into_iter();
+    let mut next_second = || second.next().expect("one result per call");
 
     let mut featured = Vec::new();
     for (index, item) in daily.into_iter().enumerate() {
         let detail = if want_details {
             keep(
-                next_second().and_then(decode_api::<ApiDetailsResponse>),
+                api::decode::<ApiDetailsResponse>(next_second()),
                 &mut first_error,
             )
             .map(|d| d.data)
@@ -139,7 +121,7 @@ pub fn home(features: HomeFeatures) -> Result<HomeLayout> {
     }
     let new = items(next_second(), &mut first_error);
     let options = keep(
-        next_second().and_then(decode_api::<OptionsResponse>),
+        api::decode::<OptionsResponse>(next_second()),
         &mut first_error,
     );
 
@@ -199,7 +181,7 @@ fn genre_tiles(genres: Vec<Genre>) -> Vec<Tile> {
         .map(|genre| {
             Tile::new(
                 &genre.name,
-                LinkValue::Listing(listing(&format!("genre:{}", genre.id), &genre.name)),
+                LinkValue::Listing(listing(&format!("genre:{}", genre.code()), &genre.name)),
             )
         })
         .collect()
@@ -215,13 +197,16 @@ fn format_label(slug: &str) -> String {
     }
 }
 
-fn spotlight(item: ApiManga, detail: Option<crate::ApiMangaDetails>, rank: i32) -> FeaturedItem {
+fn spotlight(item: ApiManga, detail: Option<ApiMangaDetails>, rank: i32) -> FeaturedItem {
     let year = detail.as_ref().and_then(|d| d.year).or(item.year);
     let format = detail
         .as_ref()
         .and_then(|d| d.manga_type.clone())
         .or_else(|| item.manga_type.clone());
-    let rating = detail.as_ref().and_then(|d| d.rating);
+    let rating = detail
+        .as_ref()
+        .and_then(|d| d.rating.as_ref())
+        .and_then(ApiRating::average);
     let mut manga = manga_from_api(item);
     if let Some(detail) = detail {
         apply_details(&mut manga, detail);
@@ -278,8 +263,8 @@ fn posters(
 
 /// One recently updated title. The feed's latest chapter is the only update shown.
 fn updated(item: ApiManga) -> ShelfItem {
-    let latest = item.latest_chapter;
-    let caption = item.chapter_updated_at.clone();
+    let latest = item.latest();
+    let caption = item.updated_caption();
     let mut result = ShelfItem::new(MediaEntry::Manga(manga_from_api(item)));
     if let Some(caption) = caption {
         result = result.caption(caption);
@@ -299,7 +284,7 @@ mod tests {
     fn spotlight_enrichment_and_failure_fallback_validate() {
         let items: ApiResponse<ApiManga> =
             serde_json::from_str(include_str!("../fixtures/top.json")).unwrap();
-        let mut items = items.items.into_iter();
+        let mut items = items.data.into_iter();
         let detail: ApiDetailsResponse =
             serde_json::from_str(include_str!("../fixtures/details.json")).unwrap();
         let enriched = spotlight(items.next().unwrap(), Some(detail.data), 1);
@@ -330,10 +315,8 @@ mod tests {
     fn updates_show_the_feed_latest_chapter() {
         let page: ApiResponse<ApiManga> =
             serde_json::from_str(include_str!("../fixtures/top.json")).unwrap();
-        let latest = page.items[0]
-            .latest_chapter
-            .expect("fixture has a latest chapter");
-        let item = updated(page.items[0].clone());
+        let latest = page.data[0].latest().expect("fixture has a latest chapter");
+        let item = updated(page.data[0].clone());
         assert_eq!(item.updates.len(), 1);
         assert_eq!(item.updates[0].number, Some(latest));
         let shelf = Shelf::new(ShelfStyle::Updates, vec![item]);
@@ -371,7 +354,7 @@ mod tests {
     fn ranked_rows_use_feed_order_not_global_rank() {
         let page: ApiResponse<ApiManga> =
             serde_json::from_str(include_str!("../fixtures/top.json")).unwrap();
-        let mut items = page.items;
+        let mut items = page.data;
         items.push(items[0].clone());
         let row = posters("Trending", items, ShelfStyle::Ranked, None).unwrap();
         let HomeComponentValue::Shelf(shelf) = &row.value else {
