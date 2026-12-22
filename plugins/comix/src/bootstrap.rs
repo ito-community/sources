@@ -163,31 +163,23 @@ fn module_url(base: &Url, source: &str, prefix: &str, build: &str) -> Extraction
     single(assets(base, references, prefix, Some(build))?)
 }
 
-/// The name of the chunk's registry object: the one `X=G.X||(G.X=…)` initializer. The obfuscator
-/// renames it per build, and it is where the chunk stores `{kid, material}`.
-fn registry_name<'a>(tokens: &[Token<'a>]) -> ExtractionResult<&'a str> {
-    let mut found = BTreeSet::new();
-    for window in tokens.windows(11) {
-        let text: Vec<&str> = window.iter().map(|t| t.text).collect();
-        if window[0].identifier
-            && text[1] == "="
-            && window[2].identifier
-            && text[3] == "."
-            && text[4] == text[0]
-            && text[5] == "||"
-            && text[6] == "("
-            && text[7] == text[2]
-            && text[8] == "."
-            && text[9] == text[0]
-            && text[10] == "="
-        {
-            found.insert(window[0].text);
-        }
-    }
-    match (found.pop_first(), found.is_empty()) {
-        (Some(name), true) => Ok(name),
-        _ => Err(ExtractionFailureV1::ModuleUnsupported),
-    }
+/// The span of the registry object's literal: the first `{"__proto__":null}` the chunk assigns. The
+/// chunk stores `{kid, material}` on that object. Builds differ in its name and in whether it is
+/// shared through the global object, so only the literal is relied on. Later ones are prototypes.
+fn registry_literal(tokens: &[Token<'_>]) -> ExtractionResult<(usize, usize)> {
+    tokens
+        .windows(6)
+        .find(|window| {
+            window[0].text == "="
+                && window[1].text == "{"
+                && window[2].string
+                && string_value(&window[2]).is_ok_and(|name| name == "__proto__")
+                && window[3].text == ":"
+                && window[4].text == "null"
+                && window[5].text == "}"
+        })
+        .map(|window| (window[1].start, window[5].end))
+        .ok_or(ExtractionFailureV1::ModuleUnsupported)
 }
 
 /// Adapt the chunk for the engine: drop its single local export list, run it as a strict script
@@ -201,7 +193,7 @@ fn program(source: &str) -> ExtractionResult<String> {
     {
         return Err(unsupported());
     }
-    let registry = registry_name(&tokens)?;
+    let registry = registry_literal(&tokens)?;
     let mut export = None;
     let mut i = 0;
     while i < tokens.len() {
@@ -243,7 +235,15 @@ fn program(source: &str) -> ExtractionResult<String> {
         Some((start, end)) => (&source[..start], &source[end..]),
         None => (source, ""),
     };
-    let out = format!("{PRELUDE_HEAD}'{registry}'{PRELUDE_TAIL}try{{\n{before}{after}\n}}catch(e){{if(e!==__ito_stop)throw e;}}\n{REPORT}");
+    if registry.1 > before.len() {
+        return Err(unsupported());
+    }
+    let (head, literal, tail) = (
+        &before[..registry.0],
+        &before[registry.0..registry.1],
+        &before[registry.1..],
+    );
+    let out = format!("{PRELUDE}try{{\n{head}__ito_trap({literal}){tail}{after}\n}}catch(e){{if(e!==__ito_stop)throw e;}}\n{REPORT}");
     if out.len() > SOURCE_LIMIT {
         return Err(unsupported());
     }
@@ -252,15 +252,14 @@ fn program(source: &str) -> ExtractionResult<String> {
 
 // The chunk's start-up refuses an environment that is not a browser: it reads
 // `navigator.appCodeName` and fails unless it is "Mozilla". It needs nothing else to derive the
-// key material, so no other browser object is provided. The registry named below is replaced by a
-// proxy before the chunk runs. The chunk's `registry.<name> = {kid, material}` store is the first
-// object of that shape, which the trap keeps before throwing a private sentinel to stop the
-// evaluation: the remainder of the chunk would otherwise exceed the engine's fuel.
-const PRELUDE_HEAD: &str = r#""use strict";
+// key material, so no other browser object is provided. `program` wraps the registry object in
+// `__ito_trap`. The chunk's `registry.<name> = {kid, material}` store is the first object of that
+// shape, which the trap keeps before throwing a private sentinel to stop the evaluation: the
+// remainder of the chunk would otherwise exceed the engine's fuel.
+const PRELUDE: &str = r#""use strict";
 globalThis.navigator={appCodeName:'Mozilla'};
 const __ito_stop={};let __ito_cap=null;
-globalThis["#;
-const PRELUDE_TAIL: &str = r#"]=new Proxy(Object.create(null),{set(t,p,v,r){if(v&&typeof v==='object'&&typeof v.kid==='string'&&typeof v.material==='function'){__ito_cap=v;throw __ito_stop;}return Reflect.set(t,p,v,r);}});
+const __ito_trap=o=>new Proxy(o,{set(t,p,v,r){if(v&&typeof v==='object'&&typeof v.kid==='string'&&typeof v.material==='function'){__ito_cap=v;throw __ito_stop;}return Reflect.set(t,p,v,r);}});
 "#;
 // `null` is reported for anything but a 1088-byte value; `key::candidate` rejects it.
 const REPORT: &str = r#"(()=>{if(!__ito_cap)return 'null';const raw=__ito_cap.material();if(!raw||raw.length!==1088)return 'null';const material=Array.from(raw);if(!material.every(n=>Number.isInteger(n)&&n>=0&&n<=255))return 'null';return JSON.stringify({kid:__ito_cap.kid,material});})();
@@ -523,7 +522,7 @@ mod tests {
     }
 
     /// A synthetic chunk shaped like the real one: a registry initializer, a `{kid, material}`
-    /// store into it, and one trailing export list.
+    /// store into it, and one trailing export list. This registry is shared through the global object.
     const SECURE: &str = "const vmgg=globalThis,vmreg=vmgg.vmreg||(vmgg.vmreg={\"__proto__\":null});\nvar signer={\"kid\":\"synthetic\",\"material\":()=>new Uint8Array(1088).fill(7)};vmreg.s=signer;\nexport{signer as S};\n";
 
     const MATERIAL: &str = r#"{"kid":"fresh","material":[7]}"#;
@@ -597,7 +596,7 @@ mod tests {
         let adapted = program(SECURE).expect("supported chunk");
         // The environment and trap come before any chunk code, and the chunk runs under the catch.
         let prelude = adapted.find("globalThis.navigator={appCodeName:'Mozilla'}").expect("navigator");
-        let trap = adapted.find("globalThis['vmreg']=new Proxy(").expect("registry trap");
+        let trap = adapted.find("const __ito_trap=o=>new Proxy(o,").expect("registry trap");
         let body = adapted.find("const vmgg=globalThis").expect("chunk body");
         let catch = adapted.find("}catch(e){if(e!==__ito_stop)throw e;}").expect("sentinel catch");
         let report = adapted.find("raw.length!==1088").expect("length check");
@@ -607,6 +606,7 @@ mod tests {
         assert!(adapted[trap..body].contains("throw __ito_stop"));
         assert!(adapted[report..].contains("n>=0&&n<=255"));
         assert!(adapted.ends_with("JSON.stringify({kid:__ito_cap.kid,material});})();\n"));
+        assert!(adapted[body..].contains("(vmgg.vmreg=__ito_trap({\"__proto__\":null}));"));
         assert!(adapted.contains("var signer=") && adapted.contains("vmreg.s=signer;"));
         assert!(!adapted.contains("export{"), "the export list cannot run in a script");
         assert!(adapted.len() <= SOURCE_LIMIT);
@@ -614,26 +614,34 @@ mod tests {
 
     #[test]
     fn token_aware_adaptation_preserves_literals_comments_regex_and_templates() {
-        let source = r#"const vmgg=globalThis,r1=vmgg.r1||(vmgg.r1={});const s='export{x};';const r=/import\{x\}/;const t=`export{x}`;/* export{x}; */export{s as z};"#;
+        let source = r#"const c='={"__proto__":null}',r1={"__proto__":null};const s='export{x};';const r=/import\{x\}/;const t=`export{x}`;/* export{x}; */export{s as z};"#;
         let adapted = program(source).expect("supported chunk");
         assert!(adapted.contains("const s='export{x};'"));
         assert!(adapted.contains("/import\\{x\\}/"));
         assert!(adapted.contains("`export{x}`"));
         assert!(adapted.contains("/* export{x}; */"));
         assert!(!adapted.contains("export{s as z}"));
-        assert!(adapted.contains("globalThis['r1']"));
+        assert!(adapted.contains(r#"const c='={"__proto__":null}',r1=__ito_trap({"__proto__":null});"#));
     }
 
     #[test]
-    fn a_chunk_without_an_export_list_is_adapted_unchanged() {
-        let source = "var a=1,r1=globalThis.r1||(globalThis.r1={});//end";
+    fn only_the_first_null_prototype_object_of_a_local_registry_is_trapped() {
+        let source = r#"const g=globalThis,r1={"__proto__":null},s={"a":void 0};K.prototype={"__proto__":null};r1.s=s;export{s as t};"#;
+        let adapted = program(source).expect("a registry that is not on the global object");
+        assert!(adapted.contains(r#"r1=__ito_trap({"__proto__":null}),s="#));
+        assert!(adapted.contains(r#"K.prototype={"__proto__":null};"#));
+    }
+
+    #[test]
+    fn a_chunk_without_an_export_list_is_otherwise_unchanged() {
+        let source = r#"var a=1,r1={"__proto__":null};//end"#;
         let adapted = program(source).expect("export lists are optional");
-        assert!(adapted.contains("try{\nvar a=1,r1=globalThis.r1||(globalThis.r1={});//end\n}catch"));
+        assert!(adapted.contains("try{\nvar a=1,r1=__ito_trap({\"__proto__\":null});//end\n}catch"));
     }
 
     #[test]
     fn changed_chunk_forms_fail_closed() {
-        let registry = "const vmgg=globalThis,r1=vmgg.r1||(vmgg.r1={});";
+        let registry = r#"const r1={"__proto__":null};"#;
         let reject = |tail: &str| {
             assert!(
                 matches!(program(&format!("{registry}{tail}")), Err(ExtractionFailureV1::ModuleUnsupported)),
@@ -650,11 +658,8 @@ mod tests {
         reject("const x=import('./a-h.js');");
         reject("const __ito_stop=1;");
         assert!(program("export{a};").is_err(), "no registry");
-        assert!(
-            program("const g=globalThis,a=g.a||(g.a={}),b=g.b||(g.b={});").is_err(),
-            "ambiguous registry"
-        );
-        assert!(program("const g=globalThis,a=g.b||(g.a={});").is_err(), "mismatched names");
+        assert!(program("const a={},b={\"__proto__\":x};").is_err(), "no null-prototype object");
+        assert!(program("export{a};const a={\"__proto__\":null};").is_err(), "registry after the exports");
         assert!(program(&format!("{registry}/*{}*/", "x".repeat(SOURCE_LIMIT))).is_err());
     }
 
