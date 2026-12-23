@@ -3,6 +3,7 @@
     "name": "MangaFire",
     "version": "2.1.0",
     "min_app_version": "1.8.0",
+    "oldest_working_version": "2.0.0",
     "url": "https://mangafire.to",
     "sourceUrl": "https://github.com/ito-community/sources",
     "contentRating": 0,

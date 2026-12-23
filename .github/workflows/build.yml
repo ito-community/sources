@@ -19,7 +19,12 @@ concurrency:
 
 env:
   # Use the same packer revision as the contributor guide and SDK quickstart.
-  ITO_PKG_REV: 6415bb3095aa609bcc96a88c68d3a56effc07826
+  ITO_PKG_REV: a1c9319c0b5bd611a87d5eb4eaf2e16898320a7a
+  # The oldest Ito release still in use: the current stable app. The index keeps, for each plugin,
+  # the versions back to the newest one this Ito can run, and apps that predate multi-version
+  # indexes are given that one. Raise it once nobody uses the old release any more, for example
+  # when a newer stable Ito replaces it; versions that only older apps could run then drop out.
+  OLDEST_APP_VERSION: "1.7.0"
   # `ito-pkg pack` (through this variable) and `ito-pkg verify` (through `--expect-abi`) fail for any
   # plugin built for another ABI. The minimum app version is declared per plugin.
   ITO_EXPECTED_ABI: "3"
@@ -33,6 +38,9 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          # Older plugin versions are rebuilt from the commits that released them.
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -69,6 +77,22 @@ jobs:
           set -euo pipefail
           cargo install --git https://github.com/AtiinLabs/ito-pkg --rev "$ITO_PKG_REV" --locked
 
+      - name: Find Plugin Tree
+        id: plugin-tree
+        run: |
+          set -euo pipefail
+          echo "tree=$(git rev-parse HEAD:plugins)" >> "$GITHUB_OUTPUT"
+
+      # Released versions never change, so the packages built for them are reused. The key follows
+      # the packer and the plugin tree; `pack-compatible` builds whatever is missing.
+      - name: Cache Compatible Packages
+        uses: actions/cache@v4
+        with:
+          path: build/compatible
+          key: compatible-${{ runner.os }}-${{ env.ITO_PKG_REV }}-${{ env.OLDEST_APP_VERSION }}-${{ steps.plugin-tree.outputs.tree }}
+          restore-keys: |
+            compatible-${{ runner.os }}-${{ env.ITO_PKG_REV }}-${{ env.OLDEST_APP_VERSION }}-
+
       - name: Test Plugins
         run: |
           set -euo pipefail
@@ -99,6 +123,23 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Build Compatible Packages
+        run: |
+          set -euo pipefail
+          # Older versions of each plugin that Ito versions back to OLDEST_APP_VERSION still run.
+          ito-pkg pack-compatible \
+            --plugins plugins \
+            --output build/compatible \
+            --oldest-app-version "$OLDEST_APP_VERSION" \
+            --prune \
+            --expect-abi "$ITO_EXPECTED_ABI"
+          # --prune cleared what the restored cache held for removed plugins and versions no longer
+          # needed. Only the packages go to staging; build/compatible itself is never published.
+          shopt -s nullglob
+          for package in build/compatible/*.ito; do
+            cp "$package" build/staging/
+          done
+
       - name: Verify Packages
         run: |
           set -euo pipefail
@@ -116,6 +157,7 @@ jobs:
           ito-pkg repo \
             --input build/staging \
             --output build \
+            --legacy-app-version "$OLDEST_APP_VERSION" \
             --url "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}" \
             --name "Ito Sources" \
             --description "Community sourced and maintained plugins for Ito."
@@ -136,11 +178,11 @@ jobs:
         run: |
           set -euo pipefail
           # The indexer has copied the packages it indexed into build/packages; the staging
-          # directory must not be published.
-          rm -rf build/staging
+          # directory and the compatible-package cache must not be published.
+          rm -rf build/staging build/compatible
           # Copy built repository files (index.json, packages/, icons/) into the website output.
           mkdir -p web/dist
-          cp -r build/* web/dist/
+          cp -R build/. web/dist/
 
       - name: Upload Site Artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
