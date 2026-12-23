@@ -26,6 +26,7 @@ mod http;
 mod markup;
 mod megaplay;
 mod parse;
+mod player_key;
 mod search;
 mod settings;
 
@@ -189,10 +190,14 @@ struct Lane {
 
 /// Where a language's stream stands between waves.
 enum Stage {
-    /// The hop page named the player: its getSources request is next.
+    /// The hop page is a wrapper around the player: the player page is next.
+    Embed { embed_url: String },
+    /// The player page named the player: its getSources request is next.
     Sources {
         embed_url: String,
         sources_url: String,
+        /// The player page: it names the scripts that hold the source key.
+        embed_html: String,
     },
     /// getSources loaded: the caption files are next.
     Captions { stream: Stream, quality: String },
@@ -200,21 +205,68 @@ enum Stage {
     Done(Result<Video, Failure>),
 }
 
-/// Builds a language's first stage from its hop page. The hop page names the player, so a page
-/// without one ends the language here.
+/// Builds a language's first stage from its hop page. The hop page is either the player page, which
+/// names the player, or a wrapper that frames it, whose frame address is fetched next. A page that
+/// is neither ends the language here.
 fn hop_stage(episode_id: &str, lang: Lang, hop: Result<NetResponse, Failure>) -> Stage {
     let hop = match hop {
         Ok(hop) => hop,
         Err(failure) => return Stage::Done(Err(failure)),
     };
-    let embed_url = megaplay::embed_url(episode_id, lang);
-    match sources_url(&String::from_utf8_lossy(&hop.body), lang) {
+    let embed_html = String::from_utf8_lossy(&hop.body).into_owned();
+    match sources_url(&embed_html, lang) {
         Ok(sources_url) => Stage::Sources {
-            embed_url,
+            embed_url: megaplay::embed_url(episode_id, lang),
             sources_url,
+            embed_html,
         },
-        Err(error) => Stage::Done(Err(error.into())),
+        Err(error) => match megaplay::framed_player(&embed_html) {
+            Some(embed_url) => Stage::Embed { embed_url },
+            None => Stage::Done(Err(error.into())),
+        },
     }
+}
+
+/// Fetches the player page of every language whose hop page only framed it, together, and
+/// advances each language to its getSources request.
+fn embed_wave<N: Transport>(net: &N, lanes: Vec<Lane>) -> Vec<Lane> {
+    let requests: Vec<GetRequest<'_>> = lanes
+        .iter()
+        .filter_map(|lane| match &lane.stage {
+            Stage::Embed { embed_url } => Some(GetRequest {
+                url: embed_url.as_str(),
+                headers: vec![("Referer", SITE_REFERER)],
+            }),
+            _ => None,
+        })
+        .collect();
+    let mut answers = http::get_all(net, Upstream::MegaPlay, requests).into_iter();
+    lanes
+        .into_iter()
+        .map(|Lane { lang, stage }| {
+            let stage = match stage {
+                Stage::Embed { embed_url } => match answers.next() {
+                    Some(Ok(page)) => {
+                        let embed_html = String::from_utf8_lossy(&page.body).into_owned();
+                        match sources_url(&embed_html, lang) {
+                            Ok(sources_url) => Stage::Sources {
+                                embed_url,
+                                sources_url,
+                                embed_html,
+                            },
+                            Err(error) => Stage::Done(Err(error.into())),
+                        }
+                    }
+                    Some(Err(failure)) => Stage::Done(Err(failure)),
+                    None => Stage::Done(Err(Failure::Other(Error::Net(
+                        "MegaPlay player page answer is missing".to_string(),
+                    )))),
+                },
+                stage => stage,
+            };
+            Lane { lang, stage }
+        })
+        .collect()
 }
 
 /// Sends getSources for every language waiting on it, together, and advances each language on its
@@ -226,6 +278,7 @@ fn sources_wave<N: Transport>(net: &N, lanes: Vec<Lane>) -> Vec<Lane> {
             Stage::Sources {
                 embed_url,
                 sources_url,
+                ..
             } => Some(GetRequest {
                 url: sources_url.as_str(),
                 headers: vec![
@@ -241,8 +294,8 @@ fn sources_wave<N: Transport>(net: &N, lanes: Vec<Lane>) -> Vec<Lane> {
         .into_iter()
         .map(|Lane { lang, stage }| {
             let stage = match stage {
-                Stage::Sources { .. } => match answers.next() {
-                    Some(answer) => captions_stage(lang, answer),
+                Stage::Sources { embed_html, .. } => match answers.next() {
+                    Some(answer) => captions_stage(net, lang, &embed_html, answer),
                     None => Stage::Done(Err(Failure::Other(Error::Net(
                         "MegaPlay getSources answer is missing".to_string(),
                     )))),
@@ -255,9 +308,16 @@ fn sources_wave<N: Transport>(net: &N, lanes: Vec<Lane>) -> Vec<Lane> {
 }
 
 /// Reads a getSources answer into the stream it describes.
-fn captions_stage(lang: Lang, answer: Result<NetResponse, Failure>) -> Stage {
-    let stream =
-        answer.and_then(|sources| Stream::from_sources(&sources.body).map_err(Failure::from));
+fn captions_stage<N: Transport>(
+    net: &N,
+    lang: Lang,
+    embed_html: &str,
+    answer: Result<NetResponse, Failure>,
+) -> Stage {
+    let stream = answer.and_then(|sources| {
+        Stream::from_sources(&sources.body, megaplay::opener(net, embed_html))
+            .map_err(Failure::from)
+    });
     match stream {
         Ok(stream) => Stage::Captions {
             stream,
@@ -307,7 +367,7 @@ fn settle(lanes: Vec<Lane>) -> Result<Vec<Lane>, Failure> {
             Stage::Done(Err(blocked @ Failure::Blocked { .. })) if !waiting => {
                 return Err(blocked);
             }
-            Stage::Sources { .. } | Stage::Captions { .. } => waiting = true,
+            Stage::Embed { .. } | Stage::Sources { .. } | Stage::Captions { .. } => waiting = true,
             Stage::Done(_) => {}
         }
         kept.push(lane);
@@ -315,7 +375,7 @@ fn settle(lanes: Vec<Lane>) -> Result<Vec<Lane>, Failure> {
     Ok(kept)
 }
 
-/// Resolves both languages' streams in waves: the hop pages, then getSources, then the caption
+/// Resolves both languages' streams in waves: the hop pages, the player pages they frame, then getSources, then the caption
 /// files. Each wave sends only what the sub-then-dub walk would still send, so a block ends the
 /// call with the same error that walk gave.
 fn language_videos<N: Transport>(
@@ -345,6 +405,7 @@ fn language_videos<N: Transport>(
         })
         .collect();
     let lanes = settle(lanes)?;
+    let lanes = settle(embed_wave(net, lanes))?;
     let lanes = settle(sources_wave(net, lanes))?;
     let lanes = settle(captions_wave(net, lanes, captions))?;
 
@@ -522,6 +583,32 @@ mod tests {
             let subtitles = video.subtitles.as_deref().expect("subtitles");
             assert_eq!(subtitles.last().map(|s| s.language.as_str()), Some("Off"));
         }
+    }
+
+    #[test]
+    fn a_hop_that_only_frames_the_player_is_followed_to_the_player_page() {
+        let wrapper = |lang: &str| {
+            format!(
+                r#"<iframe id="stage"></iframe><script>f.src="https://megaplay.buzz/stream/s-2/2142/{lang}";</script>"#
+            )
+        };
+        let net = Canned::new()
+            .on(&format!("{BASE_URL}{EPISODE_KEY}"), 200, watch_page())
+            .on(&hop("sub"), 200, wrapper("sub"))
+            .on(&hop("dub"), 200, wrapper("dub"))
+            .on("https://megaplay.buzz/stream/s-2/2142/sub", 200, EMBED_HTML)
+            .on("https://megaplay.buzz/stream/s-2/2142/dub", 200, EMBED_HTML)
+            .on(SOURCES_SUB, 200, sources(json!([])))
+            .on(SOURCES_DUB, 200, sources(json!([])));
+        let videos = video_list(&net, &episode()).expect("videos");
+        let qualities: Vec<&str> = videos.iter().map(|video| video.quality.as_str()).collect();
+        assert_eq!(qualities, ["Auto SUB Ryu", "Auto DUB Ryu"]);
+        let player = net
+            .requests()
+            .into_iter()
+            .find(|sent| sent.url == "https://megaplay.buzz/stream/s-2/2142/sub")
+            .expect("player page request");
+        assert_eq!(player.header("Referer"), Some(SITE_REFERER));
     }
 
     #[test]

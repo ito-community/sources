@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "hianime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes",
  "base64",
@@ -168,12 +168,13 @@ dependencies = [
 
 [[package]]
 name = "ito-rs"
-version = "0.11.0"
-source = "git+https://github.com/AtiinLabs/ito-rs?rev=1099ef6f47ee9d1b9eddd73ff3ae408747348e9f#1099ef6f47ee9d1b9eddd73ff3ae408747348e9f"
+version = "0.15.0"
+source = "git+https://github.com/AtiinLabs/ito-rs?rev=69d9e4f4fc7aff274dbd26f588a21dfde458f5d0#69d9e4f4fc7aff274dbd26f588a21dfde458f5d0"
 dependencies = [
  "postcard",
  "serde",
  "serde_bytes",
+ "serde_json",
  "serde_repr",
 ]
 
