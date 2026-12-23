@@ -1,13 +1,13 @@
 [package]
 name = "mangafire"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "f4d30ecc58da4d47cabf8ebef64ee18ed2c87284" }
+ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "69d9e4f4fc7aff274dbd26f588a21dfde458f5d0" }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 base64 = "0.22.1"
 hmac = "0.12"
