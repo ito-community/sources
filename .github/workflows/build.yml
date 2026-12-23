@@ -19,7 +19,7 @@ concurrency:
 
 env:
   # Use the same packer revision as the contributor guide and SDK quickstart.
-  ITO_PKG_REV: e481cd40931ff1563ee7159753373a6125acf2ac
+  ITO_PKG_REV: a1c9319c0b5bd611a87d5eb4eaf2e16898320a7a
   # The oldest Ito release still in use: the current stable app. The index keeps, for each plugin,
   # the versions back to the newest one this Ito can run, and apps that predate multi-version
   # indexes are given that one. Raise it once nobody uses the old release any more, for example
@@ -131,14 +131,12 @@ jobs:
             --plugins plugins \
             --output build/compatible \
             --oldest-app-version "$OLDEST_APP_VERSION" \
+            --prune \
             --expect-abi "$ITO_EXPECTED_ABI"
-          # Only the packages go to staging; build/compatible stays a cache and is never published.
+          # --prune cleared what the restored cache held for removed plugins and versions no longer
+          # needed. Only the packages go to staging; build/compatible itself is never published.
           shopt -s nullglob
           for package in build/compatible/*.ito; do
-            if [ -e "build/staging/${package##*/}" ]; then
-              echo "::error::${package##*/} is built for both the current and the compatible set"
-              exit 1
-            fi
             cp "$package" build/staging/
           done
 

@@ -55,7 +55,7 @@ Requires Rust with the `wasm32-unknown-unknown` target and `ito-pkg`:
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install --locked --git https://github.com/AtiinLabs/ito-pkg \
-  --rev e481cd40931ff1563ee7159753373a6125acf2ac
+  --rev a1c9319c0b5bd611a87d5eb4eaf2e16898320a7a
 cd plugins/<name>
 ito-pkg pack
 ```
