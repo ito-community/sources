@@ -1,8 +1,9 @@
 //! MegaPlay sources for HiAnime's Ryu server, `s-2` route only.
 //!
-//! The caller fetches the embed page through HiAnime's `/stream/<token>/<lang>` hop, which
-//! the host resolves to the MegaPlay page. This module reads the player id, asks getSources,
-//! decrypts `enc` when present, and builds the playable video with its caption tracks.
+//! The caller fetches HiAnime's `/stream/<token>/<lang>` hop, which the host resolves to either
+//! the MegaPlay page or a wrapper page that frames it. This module finds the player page, reads
+//! the player id, asks getSources, decrypts `enc` when present, and builds the playable video
+//! with its caption tracks.
 //! Intro and outro data are not parsed: Ito's model has no field for them.
 
 use crate::http::{self, GetRequest, Transport, USER_AGENT, Upstream};
@@ -84,6 +85,20 @@ impl Lang {
 /// Returns the MegaPlay embed URL for an episode on the `s-2` route.
 pub fn embed_url(episode_id: &str, lang: Lang) -> String {
     format!("{ORIGIN}/stream/s-2/{episode_id}/{}", lang.as_str())
+}
+
+/// Returns the MegaPlay player address a wrapper page frames, or `None` for any other page.
+///
+/// The wrapper sets the frame's address in its own script. The address is read from the page text,
+/// and only a MegaPlay `/stream/` address on the expected origin is accepted.
+pub fn framed_player(wrapper_html: &str) -> Option<String> {
+    let prefix = format!("{ORIGIN}/stream/");
+    let start = wrapper_html.find(&prefix)?;
+    let address: String = wrapper_html[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '-' | '_'))
+        .collect();
+    (address.len() > prefix.len()).then_some(address)
 }
 
 /// Returns the getSources URL for the player on an embed page.
@@ -385,6 +400,23 @@ mod tests {
         let files: Vec<&str> = stream.caption_files().collect();
         let mut indices = resolve_captions(net, &files, captions).into_iter();
         Ok(vec![stream.into_video(quality, &mut indices, captions)])
+    }
+
+    #[test]
+    fn a_wrapper_page_names_the_player_it_frames() {
+        let wrapper = concat!(
+            r#"<iframe id="stage"></iframe><script>var o="https://megaplay.buzz";"#,
+            r#"f.src="https://megaplay.buzz/stream/s-2/2142/sub";</script>"#
+        );
+        assert_eq!(
+            framed_player(wrapper).as_deref(),
+            Some("https://megaplay.buzz/stream/s-2/2142/sub")
+        );
+        assert_eq!(framed_player(EMBED_HTML), None);
+        assert_eq!(
+            framed_player(r#"f.src="https://evil.example/stream/s-2/1/sub""#),
+            None
+        );
     }
 
     #[test]
