@@ -29,6 +29,7 @@ pub(crate) struct Features {
     pub(crate) profile: bool,
     pub(crate) cookie_query: bool,
     pub(crate) verification: bool,
+    pub(crate) js_runtime: bool,
 }
 
 impl Features {
@@ -41,6 +42,7 @@ impl Features {
             profile: has(protected::features::REQUEST_PROFILE_V1),
             cookie_query: has(protected::features::COOKIE_QUERY_V1),
             verification: has(protected::features::VERIFICATION_V1),
+            js_runtime: has(ito_rs::script::JS_RUNTIME_V1),
         })
     }
 }
@@ -139,12 +141,14 @@ mod tests {
         profile: false,
         cookie_query: false,
         verification: false,
+        js_runtime: false,
     };
     const ADVERTISED: Features = Features {
         pacing: true,
         profile: true,
         cookie_query: true,
         verification: true,
+        js_runtime: true,
     };
 
     #[test]
