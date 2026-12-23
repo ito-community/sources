@@ -97,11 +97,88 @@ fn image_url(value: &str) -> Option<String> {
         None
     }
 }
+/// Hosting suffix of the WordPress.com media accounts that older chapters embed their pages from,
+/// as in `https://<account>.files.wordpress.com/2020/08/001.jpg`.
+const WORDPRESS_FILES_SUFFIX: &str = ".files.wordpress.com";
+/// Longest DNS label, which bounds a WordPress.com account name.
+const MAX_ACCOUNT_LEN: usize = 63;
+/// A reader page hosted on one of the site's WordPress.com media accounts.
+///
+/// Hosts only fetch from fixed origins and refuse cross-origin redirects, while the account names
+/// are many and change with the catalog, so these images are fetched by the plugin itself rather
+/// than listed as native origins. The shape is validated strictly: HTTPS, one account label,
+/// `/YYYY/MM/<file>` with an image extension, and no query, port, credentials or traversal.
+struct WordpressImage<'a> {
+    account: &'a str,
+    /// `YYYY/MM/<file>` below the account's uploads directory.
+    file: &'a str,
+}
+impl<'a> WordpressImage<'a> {
+    fn parse(value: &'a str) -> Option<Self> {
+        let rest = value.trim().strip_prefix("https://")?;
+        let (host, path) = rest.split_once('/')?;
+        let account = host.strip_suffix(WORDPRESS_FILES_SUFFIX)?;
+        let account_ok = !account.is_empty()
+            && account.len() <= MAX_ACCOUNT_LEN
+            && !account.starts_with('-')
+            && !account.ends_with('-')
+            && account
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-');
+        let mut parts = path.split('/');
+        let (year, month, name) = (parts.next()?, parts.next()?, parts.next()?);
+        let dated =
+            |part: &str, len: usize| part.len() == len && part.bytes().all(|c| c.is_ascii_digit());
+        let name_ok = !name.starts_with('.')
+            && !name.contains("..")
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+            && name.rsplit_once('.').is_some_and(|(stem, ext)| {
+                !stem.is_empty()
+                    && ["jpg", "jpeg", "png", "webp", "gif", "avif"]
+                        .iter()
+                        .any(|known| ext.eq_ignore_ascii_case(known))
+            });
+        (account_ok && parts.next().is_none() && dated(year, 4) && dated(month, 2) && name_ok)
+            .then_some(Self {
+                account,
+                file: path,
+            })
+    }
+    /// The URL the site's own media host answers directly, without redirecting to it.
+    fn fetch_url(&self) -> String {
+        format!(
+            "https://{}.wordpress.com/wp-content/uploads/{}",
+            self.account, self.file
+        )
+    }
+}
+/// Accepts an image address as the reader advertises it, or `None` for anything off-site.
+fn page_image_url(value: &str) -> Option<String> {
+    image_url(value).or_else(|| {
+        WordpressImage::parse(value)?;
+        Some(value.trim().to_owned())
+    })
+}
+/// The address to request for an accepted image address.
+fn image_fetch_url(value: &str) -> Option<String> {
+    image_url(value).or_else(|| WordpressImage::parse(value).map(|image| image.fetch_url()))
+}
 /// Where an image is shown. Covers want a mid-size rendition; reader pages keep their own source.
 #[derive(Clone, Copy)]
 enum ImageUse {
     Cover,
     Page,
+}
+impl ImageUse {
+    /// Covers come from the site's own hosts; reader pages may also come from its media accounts.
+    fn accept(self, value: &str) -> Option<String> {
+        match self {
+            Self::Cover => image_url(value),
+            Self::Page => page_image_url(value),
+        }
+    }
 }
 fn image(node: ElementRef<'_>, usage: ImageUse) -> Option<String> {
     // Use only URLs actually advertised by the site, not guessed original filenames.
@@ -111,7 +188,7 @@ fn image(node: ElementRef<'_>, usage: ImageUse) -> Option<String> {
         .flat_map(|set| set.split(','))
         .filter_map(|part| {
             let mut fields = part.split_whitespace();
-            let url = image_url(fields.next()?)?;
+            let url = usage.accept(fields.next()?)?;
             let width = fields.next()?.strip_suffix('w')?.parse::<u32>().ok()?;
             Some((width, url))
         })
@@ -125,7 +202,7 @@ fn image(node: ElementRef<'_>, usage: ImageUse) -> Option<String> {
     let declared = || {
         ["data-src", "data-lazy-src", "src"]
             .into_iter()
-            .find_map(|key| node.value().attr(key).and_then(image_url))
+            .find_map(|key| node.value().attr(key).and_then(|value| usage.accept(value)))
     };
     match usage {
         ImageUse::Cover => candidates
@@ -708,6 +785,32 @@ impl SourceProvider for ManhuaPlus {
             headers: Some(image_headers(REFERER)),
         })
     }
+    /// Serves the images a native fetch can't: those on the site's WordPress.com media accounts.
+    /// Hosts without native image requests also route the site's own images through here.
+    fn handle_image(url: &str) -> Result<Vec<u8>> {
+        let url = image_fetch_url(url).ok_or_else(|| {
+            Error::Host("ManhuaPlus images come only from the site's own image hosts".into())
+        })?;
+        let mut request = Request::get(url);
+        for (key, value) in image_headers(REFERER) {
+            request.header(&key, &value);
+        }
+        let response = request.send()?;
+        if !(200..300).contains(&response.status) {
+            return Err(Error::Server(format!(
+                "ManhuaPlus image returned HTTP {}",
+                response.status
+            )));
+        }
+        let is_image = response.headers.iter().any(|(key, value)| {
+            key.eq_ignore_ascii_case("content-type")
+                && value.trim().to_ascii_lowercase().starts_with("image/")
+        });
+        if !is_image || response.body.is_empty() {
+            return Err(Error::Server("ManhuaPlus image was not an image".into()));
+        }
+        Ok(response.body)
+    }
 }
 #[cfg(target_arch = "wasm32")]
 export_plugin!(ManhuaPlus);
@@ -862,6 +965,79 @@ mod tests {
         assert_eq!(rows.len(), 3400);
         assert_eq!(rows[0].chapter, Some(0.0));
         assert_eq!(rows[3399].chapter, Some(3399.0));
+    }
+    #[test]
+    fn gallery_chapter_on_media_accounts_opens_with_only_valid_pages() {
+        let html = include_str!("../tests/fixtures/wordpress_gallery_chapter.html");
+        let pages = reader_pages(html, "/manga/example/chapter-1/").unwrap();
+        let urls: Vec<_> = pages
+            .iter()
+            .map(|page| match &page.content {
+                PageContent::Url(url) => url.as_str(),
+                _ => panic!("a gallery page must be an image"),
+            })
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://example-account.files.wordpress.com/2020/08/001-15.jpg",
+                "https://example-account.files.wordpress.com/2020/08/002-15.jpg",
+                "https://second-account.files.wordpress.com/2020/09/003.png",
+            ]
+        );
+        assert_eq!(pages.iter().map(|p| p.index).collect::<Vec<_>>(), [0, 1, 2]);
+    }
+    #[test]
+    fn chapter_with_only_off_site_images_still_fails_clearly() {
+        let html = "<div class='reading-content'><img src='https://example-account.files.wordpress.com/2020/08/a.jpg?w=1'>\
+                    <img src='https://example-account.files.wordpress.com.evil/2020/08/a.jpg'></div>";
+        let error = reader_pages(html, "/manga/example/chapter-1/").unwrap_err();
+        assert!(matches!(&error, Error::Html(m) if m.contains("images were not valid")));
+    }
+    #[test]
+    fn media_account_images_keep_a_strict_shape() {
+        let accepted = "https://example-account.files.wordpress.com/2020/08/001-15.jpg";
+        assert_eq!(
+            WordpressImage::parse(accepted).unwrap().fetch_url(),
+            "https://example-account.wordpress.com/wp-content/uploads/2020/08/001-15.jpg"
+        );
+        for rejected in [
+            "http://example-account.files.wordpress.com/2020/08/a.jpg",
+            "https://files.wordpress.com/2020/08/a.jpg",
+            "https://a.b.files.wordpress.com/2020/08/a.jpg",
+            "https://-a.files.wordpress.com/2020/08/a.jpg",
+            "https://a_b.files.wordpress.com/2020/08/a.jpg",
+            "https://user@example-account.files.wordpress.com/2020/08/a.jpg",
+            "https://example-account.files.wordpress.com:8443/2020/08/a.jpg",
+            "https://example-account.files.wordpress.com.evil/2020/08/a.jpg",
+            "https://example-account.wordpress.com/2020/08/a.jpg",
+            "https://example-account.files.wordpress.com/2020/08/a.jpg?w=1",
+            "https://example-account.files.wordpress.com/2020/08/a.jpg#x",
+            "https://example-account.files.wordpress.com/2020/8/a.jpg",
+            "https://example-account.files.wordpress.com/2020/08/sub/a.jpg",
+            "https://example-account.files.wordpress.com/2020/08/..jpg",
+            "https://example-account.files.wordpress.com/2020/08/a..jpg",
+            "https://example-account.files.wordpress.com/2020/08/a.php",
+            "https://example-account.files.wordpress.com/2020/08/%2e%2e.jpg",
+            "https://example-account.files.wordpress.com/wp-content/uploads/a.jpg",
+        ] {
+            assert!(WordpressImage::parse(rejected).is_none(), "{rejected}");
+        }
+        // Covers keep the narrower policy.
+        assert!(ImageUse::Cover.accept(accepted).is_none());
+        assert!(ImageUse::Page.accept(accepted).is_some());
+    }
+    #[test]
+    fn media_account_images_are_served_by_the_plugin_not_natively() {
+        let url = "https://example-account.files.wordpress.com/2020/08/001-15.jpg";
+        assert!(matches!(
+            ManhuaPlus::get_image_request(url),
+            Err(Error::Unsupported)
+        ));
+        assert_eq!(
+            image_fetch_url("https://cdn.manhuaplus.com/2026/01/a.jpg").as_deref(),
+            Some("https://cdn.manhuaplus.com/2026/01/a.jpg")
+        );
     }
     #[test]
     fn native_image_policy_is_fixed_and_rejects_foreign_origins() {
