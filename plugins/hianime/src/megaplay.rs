@@ -8,11 +8,8 @@
 
 use crate::http::{self, GetRequest, Transport, USER_AGENT, Upstream};
 use crate::markup;
-use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
-use base64::{
-    Engine, alphabet,
-    engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig, general_purpose::STANDARD},
-};
+use crate::player_key::{self, Live, Page};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use ito_rs::{
     Error,
     models::anime::{Subtitle, Video},
@@ -21,12 +18,6 @@ use std::collections::HashMap;
 
 const ORIGIN: &str = "https://megaplay.buzz";
 const ORIGIN_REFERER: &str = "https://megaplay.buzz/";
-
-// getSources returns the stream as `enc`: AES-256-CBC with PKCS#7 padding, keyed by this
-// 16-byte string zero-padded to 32 bytes, base64 (standard or URL-safe alphabet, padding
-// optional). The plaintext is JSON `{"file": ...}`.
-const SOURCE_KEY: &[u8; 16] = b"i?LMTAx0Q6,:}50U";
-const SOURCE_IV: &[u8; 16] = b"W0;27ToaUpl_P%'c";
 
 /// Largest caption file that is inlined. A larger track is dropped, not inlined.
 const CAPTION_LIMIT: usize = 512 * 1024;
@@ -126,12 +117,14 @@ struct Track {
 
 impl Stream {
     /// Reads a getSources response. A response that is not JSON, or names no stream file, is an
-    /// error.
-    pub fn from_sources(body: &[u8]) -> Result<Self, Error> {
+    /// error. `open` turns an encrypted `enc` into the stream file.
+    pub fn from_sources(
+        body: &[u8],
+        open: impl FnOnce(&str) -> Result<String, Error>,
+    ) -> Result<Self, Error> {
         let json: serde_json::Value = serde_json::from_slice(body)
             .map_err(|_| Error::Html("MegaPlay sources are not JSON".to_string()))?;
-        let file = file_url(&json)
-            .ok_or_else(|| Error::Html("MegaPlay sources have no file".to_string()))?;
+        let file = file_url(&json, open)?;
         Ok(Self {
             file,
             tracks: caption_tracks(&json),
@@ -221,33 +214,61 @@ fn numeric(id: Option<String>) -> Option<String> {
     id.filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-/// Returns the stream URL from `sources` (object or array) or from the encrypted `enc`.
-fn file_url(json: &serde_json::Value) -> Option<String> {
-    match json.get("sources") {
-        Some(serde_json::Value::Array(sources)) => {
-            sources.first()?.get("file")?.as_str().map(str::to_string)
+/// Returns the stream URL from `sources` (object or array) or from the encrypted `enc`, which
+/// `open` decrypts.
+fn file_url(
+    json: &serde_json::Value,
+    open: impl FnOnce(&str) -> Result<String, Error>,
+) -> Result<String, Error> {
+    let plain = match json.get("sources") {
+        Some(serde_json::Value::Array(sources)) => sources
+            .first()
+            .and_then(|source| source.get("file"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        Some(serde_json::Value::Object(source)) => source
+            .get("file")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        _ => {
+            if let Some(enc) = json.get("enc").and_then(serde_json::Value::as_str) {
+                return open(enc);
+            }
+            None
         }
-        Some(serde_json::Value::Object(source)) => source.get("file")?.as_str().map(str::to_string),
-        _ => decrypt_source(json.get("enc")?.as_str()?),
+    };
+    plain.ok_or_else(|| Error::Html("MegaPlay sources have no file".to_string()))
+}
+
+/// Returns the decryptor for one player page: the known key first, then the player's current
+/// scripts when the key has changed. `embed_html` is the player page that names those scripts.
+pub fn opener<'a, N: Transport>(
+    net: &'a N,
+    embed_html: &'a str,
+) -> impl FnOnce(&str) -> Result<String, Error> + 'a {
+    move |enc| {
+        let host = Live::new(crate::BASE_URL, |urls: &[String]| fetch_scripts(net, urls));
+        let page = Page {
+            origin: ORIGIN,
+            html: embed_html,
+        };
+        player_key::decrypt(&host, &page, enc).map_err(|error| Error::Host(error.to_string()))
     }
 }
 
-fn decrypt_source(enc: &str) -> Option<String> {
-    let b64 = enc.replace('-', "+").replace('_', "/");
-    let engine = GeneralPurpose::new(
-        &alphabet::STANDARD,
-        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
-    );
-    let mut data = engine.decode(b64).ok()?;
-
-    let mut key = [0u8; 32];
-    key[..16].copy_from_slice(SOURCE_KEY);
-    let plain = cbc::Decryptor::<aes::Aes256>::new(&key.into(), SOURCE_IV.into())
-        .decrypt_padded::<Pkcs7>(&mut data)
-        .ok()?;
-
-    let json: serde_json::Value = serde_json::from_slice(plain).ok()?;
-    json.get("file")?.as_str().map(str::to_string)
+/// Downloads the player's scripts together. A script that is blocked or fails is `None`.
+fn fetch_scripts<N: Transport>(net: &N, urls: &[String]) -> Vec<Option<Vec<u8>>> {
+    let requests: Vec<GetRequest<'_>> = urls
+        .iter()
+        .map(|url| GetRequest {
+            url,
+            headers: vec![("Referer", ORIGIN_REFERER)],
+        })
+        .collect();
+    http::get_all(net, Upstream::MegaPlay, requests)
+        .into_iter()
+        .map(|answer| answer.ok().map(|response| response.body))
+        .collect()
 }
 
 /// Inlines the caption files in `files`, in order, and returns each one's index in
@@ -362,7 +383,6 @@ mod tests {
     use super::*;
     use crate::fake::Canned;
     use crate::http::Failure;
-    use aes::cipher::{BlockModeEncrypt, KeyIvInit};
     use serde_json::json;
 
     const EMBED_URL: &str = "https://megaplay.buzz/stream/s-2/2142/sub";
@@ -396,7 +416,7 @@ mod tests {
                 ("X-Requested-With", "XMLHttpRequest"),
             ],
         )?;
-        let stream = Stream::from_sources(&response.body)?;
+        let stream = Stream::from_sources(&response.body, opener(net, embed_html))?;
         let files: Vec<&str> = stream.caption_files().collect();
         let mut indices = resolve_captions(net, &files, captions).into_iter();
         Ok(vec![stream.into_video(quality, &mut indices, captions)])
@@ -455,37 +475,52 @@ mod tests {
         );
     }
 
+    fn no_key(_: &str) -> Result<String, Error> {
+        panic!("a plain response needs no key");
+    }
+
     #[test]
     fn plain_sources_object_and_array_both_resolve_the_file() {
         let object = json!({ "sources": { "file": "https://cdn.example/object.m3u8" } });
         let array = json!({ "sources": [{ "file": "https://cdn.example/array.m3u8" }] });
         assert_eq!(
-            file_url(&object).as_deref(),
-            Some("https://cdn.example/object.m3u8")
+            file_url(&object, no_key).expect("object").as_str(),
+            "https://cdn.example/object.m3u8"
         );
         assert_eq!(
-            file_url(&array).as_deref(),
-            Some("https://cdn.example/array.m3u8")
+            file_url(&array, no_key).expect("array").as_str(),
+            "https://cdn.example/array.m3u8"
         );
     }
 
     #[test]
-    fn enc_payload_decrypts_to_the_file_with_the_source_key_and_iv() {
-        let plain = br#"{"file":"https://cdn.example/master.m3u8"}"#;
-        let mut key = [0u8; 32];
-        key[..16].copy_from_slice(SOURCE_KEY);
-        let mut buffer = vec![0u8; plain.len() + 16];
-        buffer[..plain.len()].copy_from_slice(plain);
-        let sealed = cbc::Encryptor::<aes::Aes256>::new(&key.into(), SOURCE_IV.into())
-            .encrypt_padded::<Pkcs7>(&mut buffer, plain.len())
-            .unwrap_or_else(|_| panic!("buffer has room for the padding block"));
-        let enc = STANDARD.encode(sealed);
+    fn enc_sealed_with_the_known_key_resolves_without_any_script_or_request() {
+        let net = Canned::new();
+        let enc = player_key::seal_with_known_key("https://cdn.example/master.m3u8");
+        let body = json!({ "enc": enc, "tracks": [] }).to_string();
+        let stream = Stream::from_sources(body.as_bytes(), opener(&net, EMBED_HTML))
+            .expect("the known key opens it");
+        assert_eq!(stream.file, "https://cdn.example/master.m3u8");
+        assert!(net.requests().is_empty(), "no player script was fetched");
+    }
 
-        let json = json!({ "enc": enc });
-        assert_eq!(
-            file_url(&json).as_deref(),
-            Some("https://cdn.example/master.m3u8")
-        );
+    #[test]
+    fn a_changed_key_on_a_host_without_scripts_asks_for_an_update_and_sends_nothing() {
+        // Native tests have no host, which is what an older Ito looks like.
+        let net = Canned::new();
+        let enc = STANDARD.encode([7u8; 32]);
+        let body = json!({ "enc": enc }).to_string();
+        let error = Stream::from_sources(body.as_bytes(), opener(&net, EMBED_HTML))
+            .err()
+            .expect("the known key no longer opens it");
+        assert!(error.to_string().contains("update Ito"), "{error}");
+        assert!(net.requests().is_empty());
+    }
+
+    #[test]
+    fn a_response_with_neither_sources_nor_enc_has_no_file() {
+        let error = file_url(&json!({ "tracks": [] }), no_key).expect_err("no file");
+        assert!(error.to_string().contains("no file"), "{error}");
     }
 
     #[test]

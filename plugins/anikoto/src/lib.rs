@@ -14,6 +14,7 @@ mod cards;
 mod dom;
 mod home;
 mod megaplay;
+mod player_key;
 mod search;
 mod series;
 mod settings;
@@ -147,24 +148,38 @@ impl AnimeProvider for AnikotoProvider {
             if let Ok(embed) = result
                 && let Some(api_url) = megaplay::sources_url(&embed_url, &embed)
             {
-                sources.push((label, embed_url, api_url));
+                let embed_html = String::from_utf8_lossy(&embed.body).into_owned();
+                sources.push((label, embed_url, embed_html, api_url));
             }
         }
 
         let sources_requests: Vec<Request> = sources
             .iter()
-            .map(|(_, embed_url, api_url)| megaplay::sources_request(api_url, embed_url))
+            .map(|(_, embed_url, _, api_url)| megaplay::sources_request(api_url, embed_url))
             .collect();
         let mut streams = Vec::new();
-        for ((label, embed_url, _), result) in sources
+        let mut key_error = None;
+        for ((label, embed_url, embed_html, _), result) in sources
             .into_iter()
             .zip(Request::send_all(&sources_requests))
         {
-            if let Ok(response) = result
-                && let Some(stream) = megaplay::stream(&embed_url, &response)
-            {
-                streams.push((label, stream));
+            if let Ok(response) = result {
+                match megaplay::stream(&embed_url, &embed_html, &response, &megaplay::fetch_scripts)
+                {
+                    Ok(stream) => streams.push((label, stream)),
+                    Err(megaplay::Skipped::Key(error)) => {
+                        ito_rs::host::print(&format!("MegaPlay: {error}"));
+                        key_error = Some(error);
+                    }
+                    Err(megaplay::Skipped::Response) => {}
+                }
             }
+        }
+        // Servers without a stream are skipped, but when the key is why none played, say so.
+        if streams.is_empty()
+            && let Some(error) = key_error
+        {
+            return Err(error);
         }
 
         // Every caption track of every stream goes out together, in stream order.

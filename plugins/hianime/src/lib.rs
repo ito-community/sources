@@ -26,6 +26,7 @@ mod http;
 mod markup;
 mod megaplay;
 mod parse;
+mod player_key;
 mod search;
 mod settings;
 
@@ -195,6 +196,8 @@ enum Stage {
     Sources {
         embed_url: String,
         sources_url: String,
+        /// The player page: it names the scripts that hold the source key.
+        embed_html: String,
     },
     /// getSources loaded: the caption files are next.
     Captions { stream: Stream, quality: String },
@@ -210,11 +213,12 @@ fn hop_stage(episode_id: &str, lang: Lang, hop: Result<NetResponse, Failure>) ->
         Ok(hop) => hop,
         Err(failure) => return Stage::Done(Err(failure)),
     };
-    let embed_html = String::from_utf8_lossy(&hop.body);
+    let embed_html = String::from_utf8_lossy(&hop.body).into_owned();
     match sources_url(&embed_html, lang) {
         Ok(sources_url) => Stage::Sources {
             embed_url: megaplay::embed_url(episode_id, lang),
             sources_url,
+            embed_html,
         },
         Err(error) => match megaplay::framed_player(&embed_html) {
             Some(embed_url) => Stage::Embed { embed_url },
@@ -243,10 +247,12 @@ fn embed_wave<N: Transport>(net: &N, lanes: Vec<Lane>) -> Vec<Lane> {
             let stage = match stage {
                 Stage::Embed { embed_url } => match answers.next() {
                     Some(Ok(page)) => {
-                        match sources_url(&String::from_utf8_lossy(&page.body), lang) {
+                        let embed_html = String::from_utf8_lossy(&page.body).into_owned();
+                        match sources_url(&embed_html, lang) {
                             Ok(sources_url) => Stage::Sources {
                                 embed_url,
                                 sources_url,
+                                embed_html,
                             },
                             Err(error) => Stage::Done(Err(error.into())),
                         }
@@ -272,6 +278,7 @@ fn sources_wave<N: Transport>(net: &N, lanes: Vec<Lane>) -> Vec<Lane> {
             Stage::Sources {
                 embed_url,
                 sources_url,
+                ..
             } => Some(GetRequest {
                 url: sources_url.as_str(),
                 headers: vec![
@@ -287,8 +294,8 @@ fn sources_wave<N: Transport>(net: &N, lanes: Vec<Lane>) -> Vec<Lane> {
         .into_iter()
         .map(|Lane { lang, stage }| {
             let stage = match stage {
-                Stage::Sources { .. } => match answers.next() {
-                    Some(answer) => captions_stage(lang, answer),
+                Stage::Sources { embed_html, .. } => match answers.next() {
+                    Some(answer) => captions_stage(net, lang, &embed_html, answer),
                     None => Stage::Done(Err(Failure::Other(Error::Net(
                         "MegaPlay getSources answer is missing".to_string(),
                     )))),
@@ -301,9 +308,16 @@ fn sources_wave<N: Transport>(net: &N, lanes: Vec<Lane>) -> Vec<Lane> {
 }
 
 /// Reads a getSources answer into the stream it describes.
-fn captions_stage(lang: Lang, answer: Result<NetResponse, Failure>) -> Stage {
-    let stream =
-        answer.and_then(|sources| Stream::from_sources(&sources.body).map_err(Failure::from));
+fn captions_stage<N: Transport>(
+    net: &N,
+    lang: Lang,
+    embed_html: &str,
+    answer: Result<NetResponse, Failure>,
+) -> Stage {
+    let stream = answer.and_then(|sources| {
+        Stream::from_sources(&sources.body, megaplay::opener(net, embed_html))
+            .map_err(Failure::from)
+    });
     match stream {
         Ok(stream) => Stage::Captions {
             stream,
