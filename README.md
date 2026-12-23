@@ -31,9 +31,9 @@ https://ito-community.github.io/sources
 | VioletScans | manga | violetmanga.com |
 | Vortex Scans | manga | vortexscans.org |
 
-Comix requires Ito 1.5.0 or newer. It uses a verified version of the site's browser client;
-if the site changes that client, update the source package rather than bypassing its revision
-check. Site verification prompts still require user interaction.
+Comix and MangaFire require Ito 1.8.0 or newer. Comix uses a verified version of the site's
+browser client; if the site changes that client, update the source package rather than
+bypassing its revision check. Site verification prompts still require user interaction.
 
 Atsumaru requires Ito 1.5.1 or newer. Hosts with rich controls show grouped source settings,
 searchable tag and genre selection, and per-search filters and sorting. Earlier hosts keep
@@ -55,7 +55,7 @@ Requires Rust with the `wasm32-unknown-unknown` target and `ito-pkg`:
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install --locked --git https://github.com/AtiinLabs/ito-pkg \
-  --rev 6415bb3095aa609bcc96a88c68d3a56effc07826
+  --rev e481cd40931ff1563ee7159753373a6125acf2ac
 cd plugins/<name>
 ito-pkg pack
 ```

@@ -9,9 +9,10 @@ Open an issue with the plugin name and version, what fails (home, search, detail
 1. Fork the repository and branch from `main`.
 2. Make the change under `plugins/<name>/`.
 3. Increase `version` in `manifest.json` so Ito offers existing users an update. Bump the crate version in `Cargo.toml` as well.
-4. Run `ito-pkg pack --expect-abi 3` in the plugin directory, then `ito-pkg verify <name>.ito --expect-abi 3`.
-5. From the repository root, follow step 6 of [Adding a plugin](#adding-a-plugin) to install the package from a local repository and test the changed behavior.
-6. Open a pull request describing what broke, what changed, and how you tested it.
+4. If the change needs a newer Ito, raise `min_app_version` in the same commit as the code change. The build keeps the previous version and offers it to people on an older Ito automatically. If the site changed so that older versions no longer work, set `oldest_working_version` (for example `"2.4.4"`) in `manifest.json`; versions older than it are never offered.
+5. Run `ito-pkg pack --expect-abi 3` in the plugin directory, then `ito-pkg verify <name>.ito --expect-abi 3`.
+6. From the repository root, follow step 6 of [Adding a plugin](#adding-a-plugin) to install the package from a local repository and test the changed behavior.
+7. Open a pull request describing what broke, what changed, and how you tested it.
 
 Keep each pull request to one plugin where possible.
 
@@ -24,7 +25,7 @@ New to Ito plugins? Start with the [plugin author quickstart](https://atiinlabs.
    ```sh
    rustup target add wasm32-unknown-unknown
    cargo install --locked --git https://github.com/AtiinLabs/ito-pkg \
-     --rev 6415bb3095aa609bcc96a88c68d3a56effc07826
+     --rev e481cd40931ff1563ee7159753373a6125acf2ac
    ```
 
 2. Pick a plugin name and media kind (`manga`, `anime`, or `novel`), then scaffold it:

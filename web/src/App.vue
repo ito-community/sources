@@ -1,9 +1,18 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
 
+interface PackageVersion {
+  version: string
+  min_app_version: string
+  download_url: string
+  sha256: string
+}
+
 interface Package {
   id: string
   name: string
+  // These fields describe the version that apps without `versions` support install,
+  // which may be older than the newest one.
   version: string
   min_app_version: string
   download_url: string
@@ -13,6 +22,8 @@ interface Package {
   archived?: boolean
   archived_reason?: string
   archived_date?: string
+  // Every served version, newest first. Absent when only one version is served.
+  versions?: PackageVersion[]
 }
 
 interface RepoIndex {
@@ -25,6 +36,16 @@ interface RepoIndex {
 const repo = ref<RepoIndex | null>(null)
 const loading = ref(true)
 const error = ref<string | null>(null)
+
+// The newest version, and its minimum app version. `versions` is newest first.
+function newestVersion(pkg: Package): PackageVersion {
+  return pkg.versions?.[0] ?? pkg
+}
+
+// True when older apps are offered a version other than the newest one.
+function offersOlderVersion(pkg: Package) {
+  return newestVersion(pkg).version !== pkg.version
+}
 
 function normalizeName(name: string) {
   // Normalize names like "VIOLETSCANS" to "Violetscans"
@@ -124,8 +145,11 @@ onMounted(async () => {
             <h3 class="text-xl font-bold tracking-tight text-black mb-1">
               {{ normalizeName(pkg.name) }}
             </h3>
-            <p class="text-sm font-medium text-gray-500" :class="{ 'mb-2': pkg.archived, 'mb-6': !pkg.archived }">
-              Version {{ pkg.version }}
+            <p class="text-sm font-medium text-gray-500" :class="{ 'mb-1': offersOlderVersion(pkg), 'mb-2': !offersOlderVersion(pkg) && pkg.archived, 'mb-6': !offersOlderVersion(pkg) && !pkg.archived }">
+              Version {{ newestVersion(pkg).version }}<template v-if="newestVersion(pkg).min_app_version"> &middot; Ito {{ newestVersion(pkg).min_app_version }} or newer</template>
+            </p>
+            <p v-if="offersOlderVersion(pkg)" class="text-xs font-medium text-gray-400 leading-snug" :class="{ 'mb-2': pkg.archived, 'mb-6': !pkg.archived }">
+              Older Ito gets version {{ pkg.version }} (Ito {{ pkg.min_app_version }} or newer).
             </p>
             <p v-if="pkg.archived" class="text-xs font-medium text-orange-600/90 leading-snug mb-4">
               {{ pkg.archived_reason ? 'No longer maintained: ' + pkg.archived_reason : 'This plugin is no longer maintained.' }}

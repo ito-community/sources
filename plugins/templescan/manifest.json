@@ -3,6 +3,7 @@
   "name": "Temple Scan",
   "version": "1.2.0",
   "min_app_version": "1.8.0",
+  "oldest_working_version": "1.2.0",
   "url": "https://templetoons.com",
   "sourceUrl": "https://github.com/ito-community/sources",
   "contentRating": 2,
