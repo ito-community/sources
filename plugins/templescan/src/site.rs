@@ -246,11 +246,11 @@ mod tests {
     use std::collections::VecDeque;
     use std::rc::Rc;
 
-    const COMICS: &str = "https://templetoons.com/comics";
-    const CHALLENGE: &str = "https://templetoons.com/challenge?redirect=%2Fcomics";
+    const COMICS: &str = "https://templecomic.com/comics";
+    const CHALLENGE: &str = "https://templecomic.com/challenge?redirect=%2Fcomics";
     const SCRIPT_URL: &str =
-        "https://templetoons.com/_next/static/chunks/app/challenge/page-0a1b2c3d4e5f6071.js";
-    const VERIFY_URL: &str = "https://templetoons.com/api/turnstile/verify";
+        "https://templecomic.com/_next/static/chunks/app/challenge/page-0a1b2c3d4e5f6071.js";
+    const VERIFY_URL: &str = "https://templecomic.com/api/turnstile/verify";
     const HTML: &str = "<html><body><h1 id='series-title'>Fixture</h1></body></html>";
 
     /// A host that answers from a queue, records every request, and counts verification
@@ -349,7 +349,7 @@ mod tests {
         let (mut session, probes) = host(ALL, vec![response(200, COMICS, HTML)], None);
         let reply = session.fetch(Resource::Page, "/comics").expect("reply");
         assert_eq!((reply.status, reply.body.as_str()), (200, HTML));
-        assert_eq!(probes.urls(), ["GET https://templetoons.com/comics"]);
+        assert_eq!(probes.urls(), ["GET https://templecomic.com/comics"]);
         let sent = probes.sent.borrow();
         assert_eq!(sent[0].policy.fetch_kind, FetchKindV3::Document);
         assert_eq!(sent[0].policy.redirect, RedirectV3::FollowWithinSite);
@@ -397,11 +397,11 @@ mod tests {
         assert_eq!(
             probes.urls(),
             [
-                "GET https://templetoons.com/comics".to_owned(),
-                "GET https://templetoons.com/challenge?redirect=%2Fcomics".to_owned(),
+                "GET https://templecomic.com/comics".to_owned(),
+                "GET https://templecomic.com/challenge?redirect=%2Fcomics".to_owned(),
                 format!("GET {SCRIPT_URL}"),
                 format!("POST {VERIFY_URL}"),
-                "GET https://templetoons.com/comics".to_owned(),
+                "GET https://templecomic.com/comics".to_owned(),
             ]
         );
         let sent = probes.sent.borrow();
@@ -434,8 +434,8 @@ mod tests {
         assert_eq!(
             probes.urls(),
             [
-                "GET https://templetoons.com/comics",
-                "GET https://templetoons.com/comics"
+                "GET https://templecomic.com/comics",
+                "GET https://templecomic.com/comics"
             ]
         );
     }
@@ -695,7 +695,7 @@ mod tests {
         session.fetch(Resource::Page, "/comics").expect("reply");
         assert_eq!(
             probes.sent.borrow()[2].request.url,
-            format!("https://templetoons.com{SCRIPT_PATH}")
+            format!("https://templecomic.com{SCRIPT_PATH}")
         );
     }
 }

@@ -26,7 +26,7 @@ https://ito-community.github.io/sources
 | Novel Fire | novel | novelfire.net |
 | NovelBin | novel | novelbin.xyz |
 | RizzComic | manga | rizzfables.com |
-| Temple Scan | manga | templetoons.com |
+| Temple Scan | manga | templecomic.com |
 | Thunder Scans | manga | en-thunderscans.com |
 | VioletScans | manga | violetmanga.com |
 | Vortex Scans | manga | vortexscans.org |

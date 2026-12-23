@@ -152,7 +152,7 @@ mod tests {
         assert_eq!(entry.key, "evil-husband");
         assert_eq!(
             entry.url.as_deref(),
-            Some("https://templetoons.com/comic/evil-husband")
+            Some("https://templecomic.com/comic/evil-husband")
         );
         assert!(matches!(entry.status, Status::Ongoing));
         assert_eq!(severity(&entry.content_rating), 2);

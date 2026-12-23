@@ -2,11 +2,11 @@
 
 use crate::url;
 
-pub const ORIGIN: &str = "https://templetoons.com";
-pub const HOME_URL: &str = "https://templetoons.com/";
+pub const ORIGIN: &str = "https://templecomic.com";
+pub const HOME_URL: &str = "https://templecomic.com/";
 /// Hosts whose links belong to this source: the site and its former domain, each with its
 /// subdomains.
-const HOSTS: [&str; 2] = ["templetoons.com", "templescan.net"];
+const HOSTS: [&str; 3] = ["templecomic.com", "templetoons.com", "templescan.net"];
 
 /// What a site address points at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,20 +99,29 @@ mod tests {
     #[test]
     fn a_series_address_keeps_its_slug_exactly() {
         assert_eq!(
-            parse("https://templetoons.com/comic/evil-husband"),
+            parse("https://templecomic.com/comic/evil-husband"),
             series("evil-husband")
         );
         // Some real slugs end in a hyphen; stripping it would name another page.
         assert_eq!(
-            parse("https://templetoons.com/comic/all-about-destruction-"),
+            parse("https://templecomic.com/comic/all-about-destruction-"),
             series("all-about-destruction-")
         );
         assert_eq!(
-            parse("https://templetoons.com/comic/evil-husband/?utm=x#top"),
+            parse("https://templecomic.com/comic/evil-husband/?utm=x#top"),
             series("evil-husband")
         );
         assert_eq!(
-            parse("http://www.templetoons.com/comic/evil-husband"),
+            parse("http://www.templecomic.com/comic/evil-husband"),
+            series("evil-husband")
+        );
+        // Links saved before the site moved still open the same series.
+        assert_eq!(
+            parse("https://templetoons.com/comic/evil-husband"),
+            series("evil-husband")
+        );
+        assert_eq!(
+            parse("http://www.templetoons.com/comic/evil-husband/?utm=x"),
             series("evil-husband")
         );
         assert_eq!(
@@ -124,7 +133,11 @@ mod tests {
 
     #[test]
     fn a_chapter_address_names_its_series_and_chapter() {
-        let link = parse("https://templetoons.com/comic/evil-husband/chapter-51").expect("chapter");
+        let link = parse("https://templecomic.com/comic/evil-husband/chapter-51").expect("chapter");
+        assert_eq!(
+            parse("https://templetoons.com/comic/evil-husband/chapter-51"),
+            Some(link.clone())
+        );
         assert_eq!(
             link,
             Link::Chapter {
@@ -147,24 +160,28 @@ mod tests {
     #[test]
     fn foreign_hosts_and_other_pages_are_not_ours() {
         for link in [
-            "https://templetoons.com.evil.example/comic/a",
+            "https://templecomic.com.evil.example/comic/a",
+            "https://eviltemplecomic.com/comic/a",
             "https://eviltempletoons.com/comic/a",
-            "https://templetoons.com@evil.example/comic/a",
+            "https://templetoons.com.evil.example/comic/a",
             "https://templetoons.com:8443/comic/a",
-            "https://example.com/comic/a",
-            "https://templetoons.com/",
             "https://templetoons.com/comics",
-            "https://templetoons.com/comics?page=2",
-            "https://templetoons.com/novel/a",
-            "https://templetoons.com/Comic/a",
-            "https://templetoons.com/comic/",
-            "https://templetoons.com/comic/a/b/c",
-            "https://templetoons.com/comic/../comics",
-            "https://templetoons.com/comic/a/%2E%2E",
-            "https://templetoons.com/comic/a%2Fb",
-            "https://templetoons.com/comic/a%zz",
-            "//templetoons.com/comic/a",
-            "ftp://templetoons.com/comic/a",
+            "https://templecomic.com@evil.example/comic/a",
+            "https://templecomic.com:8443/comic/a",
+            "https://example.com/comic/a",
+            "https://templecomic.com/",
+            "https://templecomic.com/comics",
+            "https://templecomic.com/comics?page=2",
+            "https://templecomic.com/novel/a",
+            "https://templecomic.com/Comic/a",
+            "https://templecomic.com/comic/",
+            "https://templecomic.com/comic/a/b/c",
+            "https://templecomic.com/comic/../comics",
+            "https://templecomic.com/comic/a/%2E%2E",
+            "https://templecomic.com/comic/a%2Fb",
+            "https://templecomic.com/comic/a%zz",
+            "//templecomic.com/comic/a",
+            "ftp://templecomic.com/comic/a",
             "javascript:alert(1)",
             "",
         ] {
@@ -186,7 +203,7 @@ mod tests {
         }
         assert_eq!(
             series_url("a b/c"),
-            "https://templetoons.com/comic/a%20b%2Fc"
+            "https://templecomic.com/comic/a%20b%2Fc"
         );
     }
 

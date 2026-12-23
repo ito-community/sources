@@ -471,7 +471,7 @@ pub(crate) mod tests {
         assert_eq!(chapters[0].date_updated, Some(1_740_787_200.0));
         assert_eq!(
             chapters[0].url.as_deref(),
-            Some("https://templetoons.com/comic/evil-husband/chapter-87")
+            Some("https://templecomic.com/comic/evil-husband/chapter-87")
         );
         assert!(
             chapters
@@ -539,7 +539,7 @@ pub(crate) mod tests {
         assert_eq!(chapters[1].key, "95958-chapter-1");
         assert_eq!(
             chapters[1].url.as_deref(),
-            Some("https://templetoons.com/comic/evil-husband/95958-chapter-1")
+            Some("https://templecomic.com/comic/evil-husband/95958-chapter-1")
         );
     }
 

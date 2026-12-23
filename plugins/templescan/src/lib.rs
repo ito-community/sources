@@ -1,4 +1,4 @@
-//! Temple Scan (templetoons.com): browse, search and read the site's public manhwa.
+//! Temple Scan (templecomic.com): browse, search and read the site's public manhwa.
 //!
 //! The site is a Next.js application that sends a request without a browser's fetch metadata to
 //! a Turnstile verification page. Its pages and data are requested through the host with the
@@ -743,7 +743,7 @@ mod tests {
         assert_eq!(manga.title, "Evil Husband");
         assert_eq!(
             manga.url.as_deref(),
-            Some("https://templetoons.com/comic/evil-husband")
+            Some("https://templecomic.com/comic/evil-husband")
         );
         assert_eq!(
             manga.cover.as_deref(),
@@ -912,7 +912,7 @@ mod tests {
             ),
         );
         for link in [
-            "https://templetoons.com/comic/evil-husband",
+            "https://templecomic.com/comic/evil-husband",
             "https://www.templetoons.com/comic/evil-husband/chapter-1?x=1",
             "https://templescan.net/comic/evil-husband/",
         ] {
@@ -926,7 +926,7 @@ mod tests {
         assert_eq!(requests(), ["/comic/evil-husband"; 3]);
         for link in [
             "https://example.com/comic/evil-husband",
-            "https://templetoons.com/comics",
+            "https://templecomic.com/comics",
             "not a url",
         ] {
             assert!(
@@ -945,7 +945,9 @@ mod tests {
         assert_eq!(
             TempleScan::get_image_origins().expect("origins"),
             [
+                "https://media.templecomic.com",
                 "https://media.templetoons.com",
+                "https://akira.templecomic.com",
                 "https://akira.templetoons.com"
             ]
         );
@@ -958,7 +960,7 @@ mod tests {
                 .as_ref()
                 .and_then(|h| h.get("Referer"))
                 .map(String::as_str),
-            Some("https://templetoons.com/")
+            Some("https://templecomic.com/")
         );
         assert!(TempleScan::get_image_request("https://example.com/a.jpg").is_err());
     }
