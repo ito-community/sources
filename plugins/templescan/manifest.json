@@ -1,9 +1,10 @@
 {
   "id": "com.kunihir0.templescan",
   "name": "Temple Scan",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "min_app_version": "1.8.0",
-  "url": "https://templetoons.com",
+  "oldest_working_version": "1.2.1",
+  "url": "https://templecomic.com",
   "sourceUrl": "https://github.com/ito-community/sources",
   "contentRating": 2,
   "nsfw": 1,

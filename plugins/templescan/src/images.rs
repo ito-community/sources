@@ -7,17 +7,22 @@ use crate::url;
 use ito_rs::models::PluginImageRequest;
 use std::collections::HashMap;
 
-const MEDIA_HOST: &str = "media.templetoons.com";
+/// The site's image hosts. The site moved to templecomic.com but still names its former media
+/// host in the addresses it serves; both hosts serve the same files.
+const MEDIA_HOSTS: [&str; 2] = ["media.templecomic.com", "media.templetoons.com"];
 /// The site's own proxy for images it does not host itself.
-const PROXY_HOST: &str = "akira.templetoons.com";
+const PROXY_HOSTS: [&str; 2] = ["akira.templecomic.com", "akira.templetoons.com"];
+/// The proxy host the source addresses for images it rewrites itself.
+const PROXY_HOST: &str = PROXY_HOSTS[1];
 const STATICALLY_HOST: &str = "cdn.statically.io";
 /// Third-party hosts the site rewrites through its proxy before showing them.
 const PROXIED_HOSTS: [&str; 3] = ["imagizer.imageshack.com", "imageshack.com", "i.ibb.co"];
 
 /// Origins native image fetching is permitted for.
 pub fn origins() -> Vec<String> {
-    [MEDIA_HOST, PROXY_HOST]
+    MEDIA_HOSTS
         .iter()
+        .chain(&PROXY_HOSTS)
         .map(|host| format!("https://{host}"))
         .collect()
 }
@@ -53,7 +58,7 @@ pub fn locate(source: &str) -> Option<String> {
         .map(|query| format!("?{query}"))
         .unwrap_or_default();
     let host = parsed.host.as_str();
-    if host == MEDIA_HOST || host == PROXY_HOST {
+    if site_image_host(host) {
         return Some(format!("https://{host}{}{query}", parsed.path));
     }
     if host == STATICALLY_HOST {
@@ -73,8 +78,12 @@ pub fn permitted(address: &str) -> Option<String> {
     let allowed = parsed.https
         && parsed.port.is_none_or(|port| port == 443)
         && parsed.path.starts_with('/')
-        && (parsed.host == MEDIA_HOST || parsed.host == PROXY_HOST);
+        && site_image_host(&parsed.host);
     allowed.then(|| address.trim().to_owned())
+}
+
+fn site_image_host(host: &str) -> bool {
+    MEDIA_HOSTS.contains(&host) || PROXY_HOSTS.contains(&host)
 }
 
 #[cfg(test)]
@@ -86,7 +95,9 @@ mod tests {
         assert_eq!(
             origins(),
             [
+                "https://media.templecomic.com",
                 "https://media.templetoons.com",
+                "https://akira.templecomic.com",
                 "https://akira.templetoons.com"
             ]
         );
@@ -98,7 +109,7 @@ mod tests {
         assert_eq!(headers.len(), 1);
         assert_eq!(
             headers.get("Referer").map(String::as_str),
-            Some("https://templetoons.com/")
+            Some("https://templecomic.com/")
         );
         // The image host refuses Sec-Fetch-Dest from clients that are not browsers.
         assert!(
@@ -116,7 +127,17 @@ mod tests {
             permitted("https://akira.templetoons.com/x/01.jpg").as_deref(),
             Some("https://akira.templetoons.com/x/01.jpg")
         );
+        for moved in [
+            "https://media.templecomic.com/file/b/uploads/series/s/c/01.jpg",
+            "https://akira.templecomic.com/x/01.jpg",
+        ] {
+            assert_eq!(permitted(moved).as_deref(), Some(moved));
+            assert_eq!(locate(moved).as_deref(), Some(moved));
+        }
         for refused in [
+            "https://media.templecomic.com.evil.example/01.jpg",
+            "http://media.templecomic.com/01.jpg",
+            "https://templecomic.com/01.jpg",
             "https://media.templetoons.com?x=1",
             "https://media.templetoons.com.evil.example/01.jpg",
             "https://media.mediacloud.lat/01.jpg",
@@ -180,14 +201,14 @@ mod tests {
         let headers = request.headers.expect("headers");
         assert_eq!(
             headers.get("Referer").map(String::as_str),
-            Some("https://templetoons.com/")
+            Some("https://templecomic.com/")
         );
         assert_eq!(headers.len(), 1);
         for refused in [
             "https://example.com/x.jpg",
             "http://media.templetoons.com/x.jpg",
             "https://media.templetoons.com:444/x.jpg",
-            "https://templetoons.com/icon.webp",
+            "https://templecomic.com/icon.webp",
             "https://evil.example/https://media.templetoons.com/x.jpg",
         ] {
             assert!(super::request(refused).is_none(), "{refused}");

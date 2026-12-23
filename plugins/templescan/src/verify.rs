@@ -461,13 +461,13 @@ pub(crate) mod tests {
             *events.borrow(),
             [
                 Event::Solve {
-                    challenge_url: "https://templetoons.com/challenge?redirect=%2Fcomics".into(),
+                    challenge_url: "https://templecomic.com/challenge?redirect=%2Fcomics".into(),
                     site_key: "0x4AAAAAAFixture_key-1".into(),
                 },
                 Event::Complete {
                     status: 200,
                     success: true,
-                    url: "https://templetoons.com/".into(),
+                    url: "https://templecomic.com/".into(),
                     name: "tt-challenge".into(),
                 },
             ]

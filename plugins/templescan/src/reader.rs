@@ -398,7 +398,7 @@ pub(crate) mod tests {
                 let headers = page.headers.as_ref().expect("headers");
                 assert_eq!(
                     headers.get("Referer").map(String::as_str),
-                    Some("https://templetoons.com/")
+                    Some("https://templecomic.com/")
                 );
             }
         }

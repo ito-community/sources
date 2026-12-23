@@ -16,7 +16,7 @@ use ito_rs::protected::{self, ProtectedError};
 use ito_rs::{Error, Result};
 use std::collections::HashMap;
 
-const HOST: &str = "templetoons.com";
+const HOST: &str = "templecomic.com";
 const MAX_REDIRECTS: u8 = 3;
 /// Admission window of the host's pacing; the permits below are per window.
 const WINDOW_MS: u32 = 1_000;
@@ -416,7 +416,7 @@ pub(crate) mod tests {
     fn a_profiling_host_gets_the_profile_and_no_explicit_browser_headers() {
         let pages = build(ALL, Resource::Page, None);
         assert_eq!(pages.request.method, "GET");
-        assert_eq!(pages.request.url, "https://templetoons.com/comics");
+        assert_eq!(pages.request.url, "https://templecomic.com/comics");
         assert!(pages.request.headers.is_empty());
         assert_eq!(pages.policy.fetch_kind, FetchKindV3::Document);
         assert_eq!(pages.policy.initiator.as_deref(), Some(HOME_URL));
@@ -584,36 +584,36 @@ pub(crate) mod tests {
     #[test]
     fn the_verification_page_is_told_by_its_final_path_or_an_unfollowed_redirect() {
         let landed = |final_url: &str| land(response(200, final_url, "")).expect("landed");
-        assert!(landed("https://templetoons.com/challenge?redirect=%2Fcomics").challenged);
-        assert!(landed("https://templetoons.com/challenge").challenged);
-        assert!(landed("https://templetoons.com/challenge/x").challenged);
-        assert!(!landed("https://templetoons.com/comics").challenged);
-        assert!(!landed("https://templetoons.com/challenger-deep").challenged);
-        assert!(!landed("https://templetoons.com/comic/challenge").challenged);
+        assert!(landed("https://templecomic.com/challenge?redirect=%2Fcomics").challenged);
+        assert!(landed("https://templecomic.com/challenge").challenged);
+        assert!(landed("https://templecomic.com/challenge/x").challenged);
+        assert!(!landed("https://templecomic.com/comics").challenged);
+        assert!(!landed("https://templecomic.com/challenger-deep").challenged);
+        assert!(!landed("https://templecomic.com/comic/challenge").challenged);
 
-        let mut unfollowed = response(307, "https://templetoons.com/comics", "");
+        let mut unfollowed = response(307, "https://templecomic.com/comics", "");
         unfollowed
             .headers
             .insert("location".into(), "/challenge?redirect=%2Fcomics".into());
         assert!(land(unfollowed).expect("landed").challenged);
-        let mut absolute = response(307, "https://templetoons.com/comics", "");
+        let mut absolute = response(307, "https://templecomic.com/comics", "");
         absolute.headers.insert(
             "Location".into(),
-            "https://templetoons.com/challenge?redirect=%2F".into(),
+            "https://templecomic.com/challenge?redirect=%2F".into(),
         );
         assert!(land(absolute).expect("landed").challenged);
-        let mut elsewhere = response(307, "https://templetoons.com/comics", "");
+        let mut elsewhere = response(307, "https://templecomic.com/comics", "");
         elsewhere
             .headers
             .insert("Location".into(), "https://ads.example/challenge".into());
         assert!(!land(elsewhere).expect("landed").challenged);
-        let mut other = response(302, "https://templetoons.com/comics", "");
+        let mut other = response(302, "https://templecomic.com/comics", "");
         other
             .headers
             .insert("Location".into(), "/comics?x=1".into());
         assert!(!land(other).expect("landed").challenged);
         // A Location header only counts on a redirect.
-        let mut ok = response(200, "https://templetoons.com/comics", "");
+        let mut ok = response(200, "https://templecomic.com/comics", "");
         ok.headers.insert("Location".into(), "/challenge".into());
         assert!(!land(ok).expect("landed").challenged);
     }
@@ -622,17 +622,18 @@ pub(crate) mod tests {
     fn an_answer_from_anywhere_but_the_site_is_an_error_not_content() {
         for final_url in [
             "https://ads.example/landing",
-            "https://templetoons.com.evil.example/",
-            "https://www.templetoons.com/",
-            "http://templetoons.com/",
-            "https://templetoons.com:8443/",
+            "https://templecomic.com.evil.example/",
+            "https://www.templecomic.com/",
+            "http://templecomic.com/",
+            "https://templecomic.com:8443/",
+            "https://templetoons.com/",
         ] {
             assert!(
                 matches!(land(response(200, final_url, "ad")), Err(Error::Host(_))),
                 "{final_url}"
             );
         }
-        assert!(land(response(200, "https://templetoons.com:443/x", "")).is_ok());
+        assert!(land(response(200, "https://templecomic.com:443/x", "")).is_ok());
         assert!(matches!(
             land(response(200, "about:blank", "")),
             Err(Error::Net(_))
@@ -668,7 +669,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_status_outside_the_http_range_is_refused() {
-        assert!(land(response(-1, "https://templetoons.com/", "")).is_err());
-        assert!(land(response(70_000, "https://templetoons.com/", "")).is_err());
+        assert!(land(response(-1, "https://templecomic.com/", "")).is_err());
+        assert!(land(response(70_000, "https://templecomic.com/", "")).is_err());
     }
 }

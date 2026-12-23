@@ -20,9 +20,9 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 /// How far into a reader module its seed declaration is searched. The declaration comes before
 /// the module's text decoder, which is well inside this window in the current build.
 const DECLARATION_WINDOW: usize = 600;
-/// How far into a reader module its multiplier constants are searched; they sit about 4 KB in
-/// the current build.
-const MODULE_WINDOW: usize = 8 * 1024;
+/// How far into a reader module its multiplier constants are searched; they sit about 11 KB in
+/// the current build, after the module's other helpers.
+const MODULE_WINDOW: usize = 24 * 1024;
 
 /// The page address of `token` at zero-based position `index` of its list, when the decoded bytes
 /// are UTF-8 text. A wrong index or seed yields other bytes, which are not text.
@@ -319,5 +319,24 @@ mod tests {
             "p=()=>{}", "q=795580989,s=2048675417",
         );
         assert_eq!(seed_from_chunk(&module, 44083).as_deref(), Some(SEED));
+    }
+
+    #[test]
+    fn the_constants_may_follow_a_long_run_of_helpers() {
+        let padding = "x".repeat(11 * 1024);
+        let module = format!(
+            "44083:function(e,t,r){{\"use strict\";r.r(t);let d=\"fixtureSeed2026\";new TextEncoder;let f=new TextDecoder(\"utf-8\",{{ignoreBOM:!0}});{padding};let g=795580989,h=2048675417;return e}}"
+        );
+        assert_eq!(
+            seed_from_chunk(&module, 44083).as_deref(),
+            Some("fixtureSeed2026")
+        );
+        let far = format!(
+            "{}{}",
+            "x".repeat(MODULE_WINDOW),
+            "g=795580989,h=2048675417"
+        );
+        let module = module.replace(&format!("{padding};let g=795580989,h=2048675417;"), &far);
+        assert_eq!(seed_from_chunk(&module, 44083), None);
     }
 }
