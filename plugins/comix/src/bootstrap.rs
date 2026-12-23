@@ -1,8 +1,11 @@
 //! Same-origin bootstrap discovery and bounded evaluation of the signing-material module.
 //!
 //! The site's `secure-{build}-{hash}.js` chunk imports nothing and builds `{kid, material()}` as a
-//! top-level value. Running the whole module costs several times the engine's fuel, so a trap on the
-//! chunk's own registry object captures that value the moment it is stored and aborts evaluation.
+//! top-level value. A trap on the chunk's own registry object captures that value the moment it is
+//! stored and aborts evaluation: `script_eval_v1` could not afford the rest of the module.
+//!
+//! The same program runs in the host's JavaScript runtime (`js_runtime_v1`), without network access,
+//! or in the much slower `script_eval_v1` engine of hosts that lack it.
 
 use crate::key;
 use crate::transport::{self, Features, Pace};
@@ -12,7 +15,7 @@ use ito_rs::net::{NetResponse, Request};
 use ito_rs::net_v3::{AllowanceV3, FetchKindV3, NetFailureV3, NetResponseV3};
 use ito_rs::protected::ProtectedErrorCode;
 use ito_rs::protected::{CandidateV1, ExtractionFailureV1};
-use ito_rs::script::ScriptErrorCode;
+use ito_rs::script::{self, Script, ScriptError, ScriptErrorCode};
 use ress::Scanner;
 use std::collections::BTreeSet;
 use url::Url;
@@ -251,19 +254,34 @@ fn program(source: &str) -> ExtractionResult<String> {
 }
 
 // The chunk's start-up refuses an environment that is not a browser: it reads
-// `navigator.appCodeName` and fails unless it is "Mozilla". It needs nothing else to derive the
-// key material, so no other browser object is provided. `program` wraps the registry object in
+// `navigator.appCodeName` and fails unless it is "Mozilla". `script_eval_v1` has no `navigator`, and
+// the other engine's cannot be replaced. The chunk needs nothing else to derive the key material,
+// so no other browser object is provided. `program` wraps the registry object in
 // `__ito_trap`. The chunk's `registry.<name> = {kid, material}` store is the first object of that
 // shape, which the trap keeps before throwing a private sentinel to stop the evaluation: the
-// remainder of the chunk would otherwise exceed the engine's fuel.
+// remainder of the chunk would otherwise exceed the fuel of `script_eval_v1`.
 const PRELUDE: &str = r#""use strict";
-globalThis.navigator={appCodeName:'Mozilla'};
+if(typeof navigator==='undefined')globalThis.navigator={appCodeName:'Mozilla'};else Object.defineProperty(navigator,'appCodeName',{value:'Mozilla'});
 const __ito_stop={};let __ito_cap=null;
 const __ito_trap=o=>new Proxy(o,{set(t,p,v,r){if(v&&typeof v==='object'&&typeof v.kid==='string'&&typeof v.material==='function'){__ito_cap=v;throw __ito_stop;}return Reflect.set(t,p,v,r);}});
 "#;
 // `null` is reported for anything but a 1088-byte value; `key::candidate` rejects it.
 const REPORT: &str = r#"(()=>{if(!__ito_cap)return 'null';const raw=__ito_cap.material();if(!raw||raw.length!==1088)return 'null';const material=Array.from(raw);if(!material.every(n=>Number.isInteger(n)&&n>=0&&n<=255))return 'null';return JSON.stringify({kid:__ito_cap.kid,material});})();
 "#;
+
+const MAX_OUTPUT_BYTES: u32 = 65_536;
+
+fn evaluate(source: &str, js_runtime: bool) -> std::result::Result<String, ScriptError> {
+    if js_runtime {
+        Script::script(source)
+            .origin(format!("{BASE_URL}/"))
+            .max_output_bytes(MAX_OUTPUT_BYTES)
+            .run()
+            .map(|output| output.text)
+    } else {
+        script::evaluate(source, script::MAX_TIMEOUT_MS, MAX_OUTPUT_BYTES)
+    }
+}
 
 pub(crate) fn extract(
     budget: &mut ApiBudget,
@@ -292,7 +310,7 @@ pub(crate) fn extract(
             }
             Ok(references)
         },
-        |source| ito_rs::script::evaluate(source, ito_rs::script::MAX_TIMEOUT_MS, 65536),
+        |source| evaluate(source, features.js_runtime),
     )
 }
 
@@ -317,7 +335,7 @@ fn fetch_module(
 fn extract_with(
     mut fetch: impl FnMut(&str) -> std::result::Result<NetResponseV3, ExtractError>,
     mut references: impl FnMut(&[u8]) -> ExtractionResult<Vec<String>>,
-    mut evaluate: impl FnMut(&str) -> std::result::Result<String, ito_rs::script::ScriptError>,
+    mut evaluate: impl FnMut(&str) -> std::result::Result<String, ScriptError>,
 ) -> std::result::Result<CandidateV1, ExtractError> {
     let document = fetch(HOME_URL)?;
     let base = Url::parse(&document.final_url).map_err(|_| ExtractionFailureV1::DiscoveryFailed)?;
@@ -341,7 +359,10 @@ fn extract_with(
     let text = evaluate(&adapted).map_err(|error| {
         let code = match error.code() {
             ScriptErrorCode::Cancelled => ProtectedErrorCode::Cancelled,
-            ScriptErrorCode::DeadlineExceeded => ProtectedErrorCode::DeadlineExceeded,
+            ScriptErrorCode::DeadlineExceeded | ScriptErrorCode::CpuLimit => {
+                ProtectedErrorCode::DeadlineExceeded
+            }
+            ScriptErrorCode::CapacityExceeded => ProtectedErrorCode::CapacityExceeded,
             ScriptErrorCode::MissingContext => ProtectedErrorCode::MissingContext,
             ScriptErrorCode::StaleContext => ProtectedErrorCode::StaleContext,
             ScriptErrorCode::CapabilityUnavailable => ProtectedErrorCode::CapabilityUnavailable,
@@ -595,7 +616,7 @@ mod tests {
     fn program_stops_at_the_trap_and_reports_only_validated_material() {
         let adapted = program(SECURE).expect("supported chunk");
         // The environment and trap come before any chunk code, and the chunk runs under the catch.
-        let prelude = adapted.find("globalThis.navigator={appCodeName:'Mozilla'}").expect("navigator");
+        let prelude = adapted.find("globalThis.navigator={appCodeName:'Mozilla'};else").expect("navigator");
         let trap = adapted.find("const __ito_trap=o=>new Proxy(o,").expect("registry trap");
         let body = adapted.find("const vmgg=globalThis").expect("chunk body");
         let catch = adapted.find("}catch(e){if(e!==__ito_stop)throw e;}").expect("sentinel catch");

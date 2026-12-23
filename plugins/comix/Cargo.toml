@@ -1,13 +1,13 @@
 [package]
 name = "comix"
-version = "2.4.5"
+version = "2.5.0"
 edition = "2024"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "f4d30ecc58da4d47cabf8ebef64ee18ed2c87284" }
+ito-rs = { git = "https://github.com/AtiinLabs/ito-rs", rev = "69d9e4f4fc7aff274dbd26f588a21dfde458f5d0" }
 base64 = "0.22.1"
 serde_json = "1.0.150"
 serde = { version = "1.0.228", features = ["derive"] }

@@ -147,10 +147,10 @@ pub(crate) fn acquire(
     match protected::call(&ProtectedRequestV1::capabilities())
         .map_err(|error| protected_error(ProtectedStage::Capabilities, error))?
     {
-        ProtectedValueV1::Capabilities { features }
-            if features.iter().any(|f| f == "script_eval_v1")
-                && features.iter().any(|f| f == "derived_cache_v1")
-                && features.iter().any(|f| f == "net_v3") => {}
+        ProtectedValueV1::Capabilities { features: names }
+            if (features.js_runtime || names.iter().any(|f| f == "script_eval_v1"))
+                && names.iter().any(|f| f == "derived_cache_v1")
+                && names.iter().any(|f| f == "net_v3") => {}
         _ => {
             return Err(protected_error(
                 ProtectedStage::Capabilities,
